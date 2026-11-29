@@ -2670,7 +2670,7 @@ index becac0f0..36331355 100644
  		if (m_owner.load(std::memory_order_relaxed) != CurrentThread()) {
  			EXIT("region tracking lock released by non-owner\n");
 diff --git a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
-index 13dabc7b..a5e1b290 100644
+index 13dabc7b..a4a534cf 100644
 --- a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
 +++ b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
 @@ -1,4 +1,8 @@
@@ -3281,25 +3281,7 @@ index 13dabc7b..a5e1b290 100644
  		if (IsBufferInvalid(id)) {
  			continue;
  		}
-@@ -5304,8 +5495,15 @@ void BufferCache::RunGarbageCollector() {
- 		if (frame != m_budget_frame) {
- 			m_budget_frame    = frame;
- 			const auto budget = m_graphics.GetTotalMemoryBudget();
--			m_budget_trigger  = VramBudget::BufferTrigger(budget);
--			m_budget_critical = VramBudget::BufferCritical(budget);
-+			if (m_pressure_frames != 0) {
-+				// Frame-aged pressure retirement never touches GPU-dirty buffers, so it can trim
-+				// dead clean buffers alongside images before VRAM reaches 100% of the budget.
-+				m_budget_trigger  = VramBudget::ImageTrigger(budget);
-+				m_budget_critical = VramBudget::Critical(budget);
-+			} else {
-+				m_budget_trigger  = VramBudget::BufferTrigger(budget);
-+				m_budget_critical = VramBudget::BufferCritical(budget);
-+			}
- 		}
- 		trigger  = m_budget_trigger;
- 		critical = m_budget_critical;
-@@ -5333,20 +5531,28 @@ void BufferCache::RunGarbageCollector() {
+@@ -5333,20 +5524,28 @@ void BufferCache::RunGarbageCollector() {
  	const uint64_t age        = std::min<uint64_t>(aggressive ? 80 : 160, tick);
  	const size_t   limit      = aggressive ? 64 : 32;
  
@@ -3331,7 +3313,7 @@ index 13dabc7b..a5e1b290 100644
  		} else {
  			m_memory_tracker.UntrackMemory(buffer.CpuAddress(), buffer.Size());
  			DeleteBuffer(id);
-@@ -5354,7 +5560,7 @@ void BufferCache::RunGarbageCollector() {
+@@ -5354,7 +5553,7 @@ void BufferCache::RunGarbageCollector() {
  		}
  		return ++retire_count == limit;
  	});
@@ -3340,7 +3322,7 @@ index 13dabc7b..a5e1b290 100644
  		return;
  	}
  
-@@ -5362,7 +5568,7 @@ void BufferCache::RunGarbageCollector() {
+@@ -5362,7 +5561,7 @@ void BufferCache::RunGarbageCollector() {
  	const auto completion_tick = m_scheduler.CurrentTick();
  	m_scheduler.Wait(completion_tick);
  	m_scheduler.WaitPriorityOperations(completion_tick);
@@ -3349,7 +3331,7 @@ index 13dabc7b..a5e1b290 100644
  		auto& buffer = m_slot_buffers[id];
  		m_memory_tracker.UnmarkRegionAsGpuModified(buffer.CpuAddress(), buffer.Size());
  		if (m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size()) ||
-@@ -6133,6 +6339,9 @@ void BufferCache::SettleBdaWrittenRange(uint64_t vaddr, uint64_t size, uint64_t
+@@ -6133,6 +6332,9 @@ void BufferCache::SettleBdaWrittenRange(uint64_t vaddr, uint64_t size, uint64_t
  
  uint32_t BufferCache::ApplyBdaStoreLog(std::span<const FaultManager::BdaStore> stores,
                                         uint64_t shader_hash) {
@@ -3691,7 +3673,7 @@ index 689fcd79..62caba13 100644
  
  private:
 diff --git a/src/graphics/host_gpu/renderer/cache/textureCache.cpp b/src/graphics/host_gpu/renderer/cache/textureCache.cpp
-index aa95affc..2aec0b27 100644
+index aa95affc..c710a846 100644
 --- a/src/graphics/host_gpu/renderer/cache/textureCache.cpp
 +++ b/src/graphics/host_gpu/renderer/cache/textureCache.cpp
 @@ -1,4 +1,5 @@
@@ -3810,36 +3792,7 @@ index aa95affc..2aec0b27 100644
  	if (registered) {
  		RegisterImage(id);
  	}
-@@ -1165,7 +1178,17 @@ void TextureCache::DeleteImage(ImageId id) {
- 		}
- 	}
- 	UnregisterImage(id);
--	if (m_scheduler.Active()) {
-+	const auto frame = m_frame.load(std::memory_order_relaxed);
-+	const bool immediate_safe =
-+	    !m_scheduler.Active() ||
-+	    (!image->binding.is_bound && !image->binding.is_target && !image->usage.video_out &&
-+	     frame > image->frame_accessed_last + 1 &&
-+	     image->tick_accessed_last < m_scheduler.CurrentTick() &&
-+	     m_scheduler.IsFree(image->tick_accessed_last));
-+	if (immediate_safe) {
-+		m_slot_images.erase(id);
-+		NoteImageStateChange();
-+	} else {
- 		uint64_t retiring_bytes = 0;
- 		if (m_pressure_gc_enabled) {
- 			retiring_bytes = m_graphics.NativeImageBytes(image->backing);
-@@ -1177,9 +1200,6 @@ void TextureCache::DeleteImage(ImageId id) {
- 			EXIT_IF(retiring_bytes > m_pressure_retirement_bytes);
- 			m_pressure_retirement_bytes -= retiring_bytes;
- 		});
--	} else {
--		m_slot_images.erase(id);
--		NoteImageStateChange();
- 	}
- }
- 
-@@ -1230,6 +1250,7 @@ void TextureCache::TouchImage(Image& image) {
+@@ -1230,6 +1243,7 @@ void TextureCache::TouchImage(Image& image) {
  		HangTrace::RecordCp(event);
  	}
  	image.frame_accessed_last = m_frame.load(std::memory_order_relaxed);
@@ -3847,7 +3800,7 @@ index aa95affc..2aec0b27 100644
  	if (!image.registered) {
  		return;
  	}
-@@ -3955,10 +3976,12 @@ void TextureCache::MaterializeCmaskClear(ImageId id, const ImageDesc& desc,
+@@ -3955,10 +3969,12 @@ void TextureCache::MaterializeCmaskClear(ImageId id, const ImageDesc& desc,
  	// bytes become 0xFF. It needs no readback; the DCC helper when KYTY_DCC_GPU=1 created it,
  	// otherwise a CMASK-only instance.
  	// KYTY_CMASK_NATIVE=0 decides them by readback instead.
@@ -3862,7 +3815,7 @@ index aa95affc..2aec0b27 100644
  	static_assert(DccClearHelper::ClearCodes[0] == 0x00);
  	if (native_enabled && m_dcc_clear == nullptr && m_cmask_clear == nullptr) {
  		m_cmask_clear = std::make_unique<DccClearHelper>(m_graphics, m_scheduler);
-@@ -4438,13 +4461,15 @@ Mode GetMode() {
+@@ -4438,13 +4454,15 @@ Mode GetMode() {
  }
  
  bool StatsEnabled() {
@@ -3880,7 +3833,7 @@ index aa95affc..2aec0b27 100644
  	return enabled || GetMode() == Mode::Verify || GetMode() == Mode::Exit;
  }
  
-@@ -5446,7 +5471,7 @@ uint64_t TextureCache::MaterializeOwnedBytes(GuestRange range, ImageId only, Ima
+@@ -5446,7 +5464,7 @@ uint64_t TextureCache::MaterializeOwnedBytes(GuestRange range, ImageId only, Ima
  	// Scratch buffers from the tiler stay alive until this operation's last tick (tiler.h).
  	const TileManager::ScratchHold scratch_hold(m_tiler);
  	if (!AliasBytesEnabled() || range.Empty() || !m_scheduler.Active() ||
@@ -3889,7 +3842,7 @@ index aa95affc..2aec0b27 100644
  		return 0;
  	}
  	struct Owner {
-@@ -5770,10 +5795,12 @@ uint64_t BufferCache::RecordImageDownload(Buffer& buffer, ImageId id, bool skip_
+@@ -5770,10 +5788,12 @@ uint64_t BufferCache::RecordImageDownload(Buffer& buffer, ImageId id, bool skip_
  // range GPU-dirty until a readback, and images created there later start from those bytes; the
  // Sky Garden water sampled such stale data (a never-written quarter-res input) and rendered white.
  bool BufferCache::ImageWritebackOnGpuWriteEnabled() {
@@ -3904,7 +3857,7 @@ index aa95affc..2aec0b27 100644
  	return enabled;
  }
  
-@@ -6006,6 +6033,9 @@ void TextureCache::NotePendingWritebackCpuWrite(uint64_t address, uint64_t size)
+@@ -6006,6 +6026,9 @@ void TextureCache::NotePendingWritebackCpuWrite(uint64_t address, uint64_t size)
  
  void TextureCache::WriteBackImageBytes(GuestRange range, const uint8_t* data,
                                         const std::shared_ptr<PendingWriteback>& pending) {
@@ -3914,7 +3867,7 @@ index aa95affc..2aec0b27 100644
  	if (pending == nullptr) {
  		LibKernel::Memory::WriteBacking(range.address, data, range.size);
  		return;
-@@ -6568,17 +6598,15 @@ void TextureCache::UnmapMemory(uint64_t address, uint64_t size) {
+@@ -6568,17 +6591,15 @@ void TextureCache::UnmapMemory(uint64_t address, uint64_t size) {
  	}
  }
  
@@ -3938,7 +3891,7 @@ index aa95affc..2aec0b27 100644
  	       !image.binding.is_bound && !image.binding.is_target && !image.usage.video_out &&
  	       frame - std::min(frame, image.frame_accessed_last) > min_age;
  }
-@@ -6597,10 +6625,44 @@ bool TextureCache::RunBudgetGarbageCollector(uint64_t frame) {
+@@ -6597,10 +6618,42 @@ bool TextureCache::RunBudgetGarbageCollector(uint64_t frame) {
  	m_budget_last     = budget;
  	const auto plan   = VramBudget::PlanImages(budget, m_total_used_memory, m_pressure_frames);
  	if (!plan.retire) {
@@ -3951,7 +3904,7 @@ index aa95affc..2aec0b27 100644
 +				const auto* image = m_slot_images.try_get(id);
 +				if (image != nullptr && image->registered && !image->backing.device_local &&
 +				    image->backing.image != nullptr && !image->backing.sparse &&
-+				    IdleRetirable(*image, frame, 2, false)) {
++				    IdleRetirable(*image, frame, 16, false)) {
 +					fallback_candidates.push_back(id);
 +				}
 +				return ++scanned >= 512 || fallback_candidates.size() >= 4;
@@ -3959,7 +3912,7 @@ index aa95affc..2aec0b27 100644
 +			for (const auto id: fallback_candidates) {
 +				const auto* image = m_slot_images.try_get(id);
 +				if (image != nullptr && !image->backing.device_local &&
-+				    IdleRetirable(*image, frame, 2, false)) {
++				    IdleRetirable(*image, frame, 16, false)) {
 +					FreeImage(id, HangTrace::ImageFreeReason::GarbageCollect);
 +					++m_idle_freed;
 +				}
@@ -3971,21 +3924,19 @@ index aa95affc..2aec0b27 100644
 -	m_budget_freed_bytes += RetireUnusedImages(frame, plan.age_frames, 256, plan.bytes);
 +	const auto before = m_idle_freed;
 +	uint64_t   freed  = RetireUnusedImages(frame, plan.age_frames, 256, plan.bytes);
-+	if (freed < plan.bytes || m_total_used_memory >= VramBudget::Critical(budget)) {
++	if (freed < plan.bytes) {
 +		// Reclaim old unbound GPU-modified targets from previous levels/menus before hitting OOM.
 +		const auto stale_age =
 +		    VramBudget::StaleTargetAgeFrames(budget, m_total_used_memory, m_pressure_frames);
 +		if (stale_age != 0) {
-+			const uint64_t target_bytes =
-+			    freed < plan.bytes ? (plan.bytes - freed) : (budget / 16);
-+			freed += RetireUnusedImages(frame, stale_age, 256, target_bytes, false, true);
++			freed += RetireUnusedImages(frame, stale_age, 256, plan.bytes - freed, false, true);
 +		}
 +	}
 +	m_budget_freed_bytes += freed;
  	m_budget_freed += m_idle_freed - before;
  	return true;
  }
-@@ -6633,8 +6695,45 @@ bool TextureCache::KeptIdlePool(const Image& image) const {
+@@ -6633,8 +6686,45 @@ bool TextureCache::KeptIdlePool(const Image& image) const {
  	return big_budget;
  }
  
@@ -4032,7 +3983,7 @@ index aa95affc..2aec0b27 100644
  	if (frame <= min_age) {
  		return 0;
  	}
-@@ -6653,7 +6752,7 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
+@@ -6653,7 +6743,7 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
  	// LRU head) are passed over, not counted as deletions.
  	m_lru_cache.ForEachItemBelow(limit_tick, [&](ImageId id) {
  		const auto* image = m_slot_images.try_get(id);
@@ -4041,7 +3992,7 @@ index aa95affc..2aec0b27 100644
  		    !(idle_pass && KeptIdlePool(*image))) {
  			candidates.push_back(id);
  		}
-@@ -6666,7 +6765,7 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
+@@ -6666,7 +6756,7 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
  		}
  		// Freeing a depth image frees its stencil associations: check again.
  		const auto* image = m_slot_images.try_get(id);
@@ -4050,7 +4001,7 @@ index aa95affc..2aec0b27 100644
  			continue;
  		}
  		freed += image->AccountedSize();
-@@ -6691,11 +6790,17 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
+@@ -6691,11 +6781,17 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
  void TextureCache::RunGarbageCollector() {
  	std::scoped_lock lock {m_lock};
  	RetireIdlePartialImages();
@@ -4071,7 +4022,7 @@ index aa95affc..2aec0b27 100644
  	// Always (one entry per frame): KYTY_VRAM_GC_BUDGET is a live switch and needs recent frames.
  	NoteFrameTick(frame, tick);
  	if (m_idle_frames != 0 && frame >= m_idle_next_frame) {
-@@ -6703,14 +6808,14 @@ void TextureCache::RunGarbageCollector() {
+@@ -6703,14 +6799,14 @@ void TextureCache::RunGarbageCollector() {
  		(void)RetireUnusedImages(frame, m_idle_frames, 512, UINT64_MAX, true);
  	}
  	m_tiler.TrimScratchPool();
@@ -4088,7 +4039,7 @@ index aa95affc..2aec0b27 100644
  		return;
  	}
  	if (m_pressure_gc_enabled) {
-@@ -6740,8 +6845,10 @@ void TextureCache::RunGarbageCollector() {
+@@ -6740,8 +6836,10 @@ void TextureCache::RunGarbageCollector() {
  		bool           aggressive = allow_aggressive && m_total_used_memory >= m_critical_gc_memory;
  		const uint64_t age       = std::min<uint64_t>(aggressive ? 160 : pressured ? 80 : 16, tick);
  		size_t         deletions = aggressive ? 40 : pressured ? 20 : 10;
@@ -4101,7 +4052,7 @@ index aa95affc..2aec0b27 100644
  		// KYTY_IMAGE_GC_FILTER (default on; =0 counts every entry; chenxiao07/KytyPS5 45beec32a):
  		// the walk passes over the images the loop below keeps, without counting them against the
  		// budget. Those are never used again either, so they stay at the front of the LRU list:
-@@ -6764,10 +6871,11 @@ void TextureCache::RunGarbageCollector() {
+@@ -6764,10 +6862,11 @@ void TextureCache::RunGarbageCollector() {
  			if (m_gc_filter_candidates && kept(id)) {
  				return ++passed >= 4096; // bounded per pass
  			}
@@ -11285,7 +11236,7 @@ index a1bd8541..867e7401 100644
  	image.image      = nullptr;
  	image.allocation = nullptr;
 diff --git a/src/graphics/host_gpu/vramBudget.h b/src/graphics/host_gpu/vramBudget.h
-index 49752654..435b9fd0 100644
+index 49752654..50eb3c65 100644
 --- a/src/graphics/host_gpu/vramBudget.h
 +++ b/src/graphics/host_gpu/vramBudget.h
 @@ -63,6 +63,17 @@ struct ImagePlan {
@@ -11299,8 +11250,8 @@ index 49752654..435b9fd0 100644
 +		return 0;
 +	}
 +	const auto age = age_frames != 0 ? age_frames : DefaultAgeFrames;
-+	return usage >= Critical(budget) ? std::max<uint64_t>(age * 2, 60)
-+	                                 : std::max<uint64_t>(age * 6, 180);
++	return usage >= Critical(budget) ? std::max<uint64_t>(age * 4, 120)
++	                                 : std::max<uint64_t>(age * 16, 480);
 +}
 +
  } // namespace Libs::Graphics::VramBudget
@@ -18143,7 +18094,7 @@ index 00000000..3630e57e
 +	std::puts("System recenter timing, latched poses, tracking reset, and F9 reset passed");
 +}
 diff --git a/tests/VramBudgetTests.cpp b/tests/VramBudgetTests.cpp
-index ffa688c7..38734add 100644
+index ffa688c7..2adda06d 100644
 --- a/tests/VramBudgetTests.cpp
 +++ b/tests/VramBudgetTests.cpp
 @@ -50,6 +50,10 @@ void TestPlans() {
@@ -18152,8 +18103,8 @@ index ffa688c7..38734add 100644
  	Expect(PlanImages(small, 6200 * MiB, 8).age_frames == 4, "a quarter, at least 4 frames");
 +	// Stale GPU-modified targets retire earlier when near critical budget.
 +	Expect(StaleTargetAgeFrames(medium, 5800 * MiB, 0) == 0, "no stale target retirement below trigger");
-+	Expect(StaleTargetAgeFrames(medium, 8 * GiB, 30) == 180, "6x pressure age above trigger");
-+	Expect(StaleTargetAgeFrames(medium, 9 * GiB + 256 * MiB, 8) == 60, "critical stale age floor");
++	Expect(StaleTargetAgeFrames(medium, 8 * GiB, 30) == 480, "16x pressure age above trigger");
++	Expect(StaleTargetAgeFrames(medium, 9 * GiB + 256 * MiB, 8) == 120, "critical stale age floor");
  	// No budget (the driver reports none): nothing.
  	Expect(!PlanImages(0, 5 * GiB, 0).retire, "no budget: no retirement");
  }
