@@ -14,10 +14,25 @@ function Get-GpuAdapterVramBytes([string]$adapterName) {
                 $props = Get-ItemProperty -LiteralPath $key.PSPath -ErrorAction Stop
                 $desc = [string]$props.DriverDesc
                 $mem = $props.'HardwareInformation.qwMemorySize'
-                if ($desc -and $mem -is [ValueType] -and [int64]$mem -gt 0) {
-                    $candidates += [pscustomobject]@{ Name = $desc; Bytes = [int64]$mem }
+                $bytes = 0L
+                if ($mem -is [byte[]] -and $mem.Length -ge 8) {
+                    $bytes = [BitConverter]::ToInt64($mem, 0)
+                } elseif ($mem -is [byte[]] -and $mem.Length -eq 4) {
+                    $bytes = [int64][BitConverter]::ToUInt32($mem, 0)
+                } elseif ($mem -is [ValueType]) {
+                    $bytes = [int64]$mem
+                }
+                if ($desc -and $bytes -gt 0) {
+                    $candidates += [pscustomobject]@{ Name = $desc; Bytes = $bytes }
                 }
             } catch {}
+        }
+    }
+    if ($candidates.Count -eq 0) {
+        foreach ($vc in (Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue)) {
+            if ($vc.Name -and $vc.AdapterRAM -is [ValueType] -and [int64]$vc.AdapterRAM -gt 0) {
+                $candidates += [pscustomobject]@{ Name = [string]$vc.Name; Bytes = [int64]$vc.AdapterRAM }
+            }
         }
     }
     if ($candidates.Count -eq 0) { return 0L }
@@ -253,7 +268,10 @@ function Start-Game($settings) {
     $vramBytes = Get-GpuAdapterVramBytes $settings.GpuAdapter
     $constrainedVram = ($vramBytes -gt 0 -and $vramBytes -lt 21474836480)
     $budgetCapMb = if ($constrainedVram) {
-        [string][int][Math]::Max(6144, [Math]::Floor(($vramBytes / 1MB) - 2560))
+        $vramMb = [Math]::Floor($vramBytes / 1MB)
+        $fgReserveMb = if ($settings.FrameGeneration) { 512 } else { 0 }
+        $reserveMb = [Math]::Max(2560, [Math]::Floor($vramMb * 0.25)) + $fgReserveMb
+        [string][int][Math]::Max(6144, $vramMb - $reserveMb)
     } else {
         '23552'
     }
@@ -295,9 +313,9 @@ function Start-Game($settings) {
         # 16 GB and smaller GPUs need host staging/stream rings, real compositor headroom, and steady
         # level/pressure eviction without thrashing active scene textures on quick head turns.
         $environment['KYTY_VRAM_GC_BUDGET']='1'
-        $environment['KYTY_VRAM_IDLE_FRAMES']='180'
+        $environment['KYTY_VRAM_IDLE_FRAMES']='120'
         $environment['KYTY_VRAM_PRESSURE_FRAMES']='16'
-        $environment['KYTY_VRAM_IDLE_BUFFER_FRAMES']='300'
+        $environment['KYTY_VRAM_IDLE_BUFFER_FRAMES']='240'
         $environment['KYTY_VRAM_PRESSURE_BUFFER_FRAMES']='24'
         $environment['KYTY_NATIVE_IMAGE_POOL_MB']='16'
         $environment['KYTY_NATIVE_IMAGE_POOL_IDLE_MS']='1000'

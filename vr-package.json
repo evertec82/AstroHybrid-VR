@@ -1,5 +1,5 @@
 {
-    "version":  "0.1.14",
+    "version":  "0.1.15",
     "base_runtime":  "AstroHybrid 1.2.1",
     "game":  {
                  "title_id":  "PPSA21567",
@@ -105,7 +105,7 @@
     "payload":  [
                     {
                         "path":  "AstroHybrid VR Launcher.ps1",
-                        "sha256":  "7d415b8064bcd1e7049eeddb319a4877526fb36ca2defa73a29d9f7e8aa4a764"
+                        "sha256":  "82b05c08bcab5287e333611ed0f8680ab9d866a0f6f93daae89ebd8ca5ba39bf"
                     },
                     {
                         "path":  "Build/FrameGeneration/BUILD_PROVENANCE.json",
@@ -821,11 +821,11 @@
                     },
                     {
                         "path":  "Build/HeadsetProjectionPreview/kyty_gpu.dll",
-                        "sha256":  "fae7be70357e469e89096ef110857f9a93cd2afa736021721795307f4d48ed5a"
+                        "sha256":  "b0bd836f9d080d645e187c0e2214d8894775104148dc10007d60fe843e187db5"
                     },
                     {
                         "path":  "Build/HeadsetProjectionPreview/kyty_gpu.dlss.dll",
-                        "sha256":  "fae7be70357e469e89096ef110857f9a93cd2afa736021721795307f4d48ed5a"
+                        "sha256":  "b0bd836f9d080d645e187c0e2214d8894775104148dc10007d60fe843e187db5"
                     },
                     {
                         "path":  "Build/RunHybrid/assets/cursors/drawing.png",
@@ -1005,7 +1005,7 @@
                     },
                     {
                         "path":  "README.md",
-                        "sha256":  "e7e152d524da0ab4300e69e6bc9c46fb82fde6969126cf2ea7ec43965578cea0"
+                        "sha256":  "d646a4ee92a7e471371b4e5288726c108f858b53674f8992d7893f7f8b2b0253"
                     },
                     {
                         "path":  "VR-support/libSceVideoOut.prx",
