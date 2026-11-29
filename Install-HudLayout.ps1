@@ -21,37 +21,114 @@ $encoding=[Text.Encoding]::GetEncoding(28591)
 $layouts=@{}
 function Replace-LayoutText($text,$before,$after){
     $index=$text.IndexOf($before,[StringComparison]::Ordinal)
-    if($before.Length -ne $after.Length -or $index -lt 0 -or $text.LastIndexOf($before,[StringComparison]::Ordinal) -ne $index){
+    if($index -lt 0 -or $text.LastIndexOf($before,[StringComparison]::Ordinal) -ne $index){
         throw "Unexpected HUD asset content near $before"
     }
     return $text.Remove($index,$before.Length).Insert($index,$after)
 }
-function Move-Anchor($text,$name,$before,$after){
-    $start=$text.IndexOf("<Name>$name</Name>",[StringComparison]::Ordinal)
-    if($start -lt 0){throw "Missing HUD anchor $name"}
+function Move-Anchor($text,$name,$before,$after,[switch]$AllowChild,[switch]$AllowInheritedScene){
+    $token="<Name>$name</Name>"
+    $start=$text.IndexOf($token,[StringComparison]::Ordinal)
+    if($start -lt 0 -or $text.LastIndexOf($token,[StringComparison]::Ordinal) -ne $start){throw "Missing HUD anchor $name"}
     $end=$text.IndexOf('</LevelObject>',$start,[StringComparison]::Ordinal)
     $block=$text.Substring($start,$end-$start)
-    if($block.Contains('<Parent>') -or !$block.Contains('<Scene type="Enum">1</Scene>')){throw "Unexpected HUD parent for $name"}
+    if((!$AllowChild -and $block.Contains('<Parent>')) -or $block.Contains('<Scene type="Enum">0</Scene>') -or (!$AllowInheritedScene -and !$block.Contains('<Scene type="Enum">1</Scene>'))){throw "Unexpected HUD parent or scene for $name"}
     $field='<Position type="Vector3">{0}</Position>'
     return $text.Substring(0,$start)+(Replace-LayoutText $block ($field -f $before) ($field -f $after))+$text.Substring($end)
 }
-foreach($file in 'prompt','holoboard','construction'){
-    $key="prein\save_data\$file.xml"
-    $text=$encoding.GetString([IO.File]::ReadAllBytes((Join-Path $source $key)))
-    $layouts[$key]=Replace-LayoutText $text '<SafeFrameSize>+90.000 +90.000 +0.000</SafeFrameSize>' '<SafeFrameSize>330.000 210.000 +0.000</SafeFrameSize>'
+function Set-LayoutContent($relPath,[scriptblock]$transform){
+    $script:layouts[$relPath]=& $transform ($encoding.GetString([IO.File]::ReadAllBytes((Join-Path $source $relPath))))
 }
-$key='prein\levels\ui_coin_counter\level.lvx'
-$text=$encoding.GetString([IO.File]::ReadAllBytes((Join-Path $source $key)))
-$text=Move-Anchor $text '|ui_counter_coin' '11.6 9 0' '8.00 6 0'
-$layouts[$key]=Move-Anchor $text '|ui_counter_coin_batch' '14.1974 7.8 0' '10.0974 5.5 0'
-$key='prein\levels\ui_level_name_banner\level.lvx'
-$text=$encoding.GetString([IO.File]::ReadAllBytes((Join-Path $source $key)))
-$layouts[$key]=Move-Anchor $text '|ui_level_name_banner_ui' '0 5.4 -0.05' '0 3.7 -0.05'
-if($saved){
-    foreach($key in $layouts.Keys){
-        if($encoding.GetString([IO.File]::ReadAllBytes((Join-Path $data $key))) -cne $layouts[$key]){throw "Active HUD layout differs at $key"}
+foreach($file in 'prompt','holoboard','construction'){
+    Set-LayoutContent "prein\save_data\$file.xml" {
+        param($text)
+        Replace-LayoutText $text '<SafeFrameSize>+90.000 +90.000 +0.000</SafeFrameSize>' '<SafeFrameSize>520.000 300.000 +0.000</SafeFrameSize>'
     }
-    return
+}
+Set-LayoutContent 'prein\save_data\bot_counter.xml' {
+    param($text)
+    Replace-LayoutText $text '<Pos>+15.900 +7.400 +0.000</Pos>' '<Pos>+10.000 +5.000 +0.000</Pos>'
+}
+Set-LayoutContent 'prein\levels\ui_coin_counter\level.lvx' {
+    param($text)
+    $text=Move-Anchor $text '|ui_counter_coin' '11.6 9 0' '8.00 6 0'
+    Move-Anchor $text '|ui_counter_coin_batch' '14.1974 7.8 0' '10.0974 5.5 0'
+}
+Set-LayoutContent 'prein\levels\ui_level_name_banner\level.lvx' {
+    param($text)
+    Move-Anchor $text '|ui_level_name_banner_ui' '0 5.4 -0.05' '0 3.7 -0.05'
+}
+Set-LayoutContent 'prein\levels\ui_world_map_level_selection\level.lvx' {
+    param($text)
+    $text=Move-Anchor $text '|ui_counter_new|base1' '-16.51 -8.64 0' '-10.01 -5.64 0' -AllowChild
+    $text=Move-Anchor $text '|ui_counter_new|joint1' '-16.31 -9 0.1' '-9.81 -6 0.1' -AllowChild -AllowInheritedScene
+    $text=Move-Anchor $text '|ui_navigator2_in_galaxy' '18.6 -9.14 0' '10.8 -5.84 0'
+    $text=Move-Anchor $text '|ui_navigator2_in_speedrun' '18.6 -8.1 0' '10.8 -5.1 0'
+    Move-Anchor $text '|ui_navigator2_top_layer' '18.6 -8.1 0' '10.8 -5.1 0'
+}
+Set-LayoutContent 'prein\levels\ui_world_map_galaxy\level.lvx' {
+    param($text)
+    Move-Anchor $text '|galaxy_info' '0 8.5 0' '0 5.6 0' -AllowInheritedScene
+}
+foreach($scanLevel in 'ui_world_map_galaxy_scan','ui_world_map_galaxy_scan_dlc1'){
+    Set-LayoutContent "prein\levels\$scanLevel\level.lvx" {
+        param($text)
+        Move-Anchor $text '|galaxy_info1' '0 8.5 0' '0 5.6 0' -AllowInheritedScene
+    }
+}
+Set-LayoutContent 'prein\levels\ui_hub\level.lvx' {
+    param($text)
+    $text=Move-Anchor $text '|ui_counter_new|base2' '-16.51 -8.64 0' '-10.01 -5.64 0' -AllowChild
+    Move-Anchor $text '|ui_counter_new|joint2' '-16.31 -9 0.1' '-9.81 -6 0.1' -AllowChild -AllowInheritedScene
+}
+Set-LayoutContent 'prein\levels\ui_gyro_reset\level.lvx' {
+    param($text)
+    Move-Anchor $text '|ui_gyro_reset|ui_navigator_gyro' '19.8 -9.45 0' '11.2 -5.95 0' -AllowChild
+}
+Set-LayoutContent 'prein\levels\ui_camera_reset\level.lvx' {
+    param($text)
+    Move-Anchor $text '|ui_camera_reset' '0.43 11.1 -0.0' '0.43 6.60 -0.0' -AllowInheritedScene
+}
+Set-LayoutContent 'prein\levels\ui_bot_rescue\level.lvx' {
+    param($text)
+    Move-Anchor $text '|bot_rescue_ui2|ui_navigators' '16.87 -7.95 0.0' '10.47 -5.25 0.0' -AllowChild -AllowInheritedScene
+}
+Set-LayoutContent 'prein\levels\ui_setting\level.lvx' {
+    param($text)
+    Move-Anchor $text '|ui_navigator2' '17.46 -8.6 0' '10.46 -5.5 0'
+}
+foreach($pauseLevel in 'ui_pause_hub','ui_pause_simple'){
+    Set-LayoutContent "prein\levels\$pauseLevel\level.lvx" {
+        param($text)
+        $text=Move-Anchor $text '|ui_counter_bot|base1' '-16.51 -8.64 0' '-10.01 -5.64 0' -AllowChild
+        $text=Move-Anchor $text '|ui_counter_bot|joint1' '-16.31 -9 0.1' '-9.81 -6 0.1' -AllowChild -AllowInheritedScene
+        $text=Move-Anchor $text '|ui_counter_coin' '12.2 9 0' '8.4 6 0'
+        Move-Anchor $text '|ui_navigator2' '17.9 -7.9 0' '10.6 -5.2 0'
+    }
+}
+Set-LayoutContent 'prein\levels\ui_pause_next\level.lvx' {
+    param($text)
+    $text=Move-Anchor $text '|ui_counter_bot|base1' '-16.51 -8.64 0' '-10.01 -5.64 0' -AllowChild
+    $text=Move-Anchor $text '|ui_counter_bot|joint1' '-16.31 -9 0.1' '-9.81 -6 0.1' -AllowChild -AllowInheritedScene
+    $text=Move-Anchor $text '|ui_counter_coin' '12.2 9 0' '8.4 6 0'
+    Move-Anchor $text '|ui_navigator2' '18.9 -6.8 0' '10.8 -4.8 0'
+}
+foreach($unlockLevel in 'ui_gatcha','ui_preinbot_unlock','ui_special_character_unlock'){
+    Set-LayoutContent "prein\levels\$unlockLevel\level.lvx" {
+        param($text)
+        Move-Anchor $text '|navigator' '16.87 -8.2 0' '10.47 -5.3 0' -AllowInheritedScene
+    }
+}
+if($saved){
+    $needsUpdate=$false
+    foreach($key in $layouts.Keys){
+        $activeFile=Join-Path $data $key
+        if(!(Test-Path -LiteralPath $activeFile) -or $encoding.GetString([IO.File]::ReadAllBytes($activeFile)) -cne $layouts[$key]){
+            $needsUpdate=$true
+            break
+        }
+    }
+    if(!$needsUpdate -or $ValidateOnly){return}
 }
 if($ValidateOnly){return}
 $layer=Join-Path $work ('layout-'+[Guid]::NewGuid())
@@ -83,5 +160,28 @@ foreach($key in $layouts.Keys){
 }
 $link=$layer+'-link'
 $null=New-Item -ItemType Junction -Path $link -Target $layer
-[IO.Directory]::Move($data,$original)
-try{[IO.Directory]::Move($link,$data)}catch{[IO.Directory]::Move($original,$data);throw}
+function Remove-LayoutFolder([string]$path){
+    foreach($entry in [IO.DirectoryInfo]::new($path).EnumerateFileSystemInfos()){
+        if($entry.Attributes -band [IO.FileAttributes]::ReparsePoint){
+            if($entry -is [IO.DirectoryInfo]){[IO.Directory]::Delete($entry.FullName)}else{[IO.File]::Delete($entry.FullName)}
+        }elseif($entry -is [IO.DirectoryInfo]){
+            Remove-LayoutFolder $entry.FullName
+        }else{
+            [IO.File]::Delete($entry.FullName)
+        }
+    }
+    [IO.Directory]::Delete($path)
+}
+if($saved){
+    $oldLayer=[string]@($active.Target)[0]
+    $detached=Join-Path $work ('detached-'+[Guid]::NewGuid())
+    [IO.Directory]::Move($data,$detached)
+    try{[IO.Directory]::Move($link,$data)}catch{[IO.Directory]::Move($detached,$data);throw}
+    [IO.Directory]::Delete($detached)
+    if($oldLayer -and $oldLayer.StartsWith($work+'\',[StringComparison]::OrdinalIgnoreCase) -and $oldLayer -ne $layer -and (Test-Path -LiteralPath $oldLayer)){
+        Remove-LayoutFolder $oldLayer
+    }
+}else{
+    [IO.Directory]::Move($data,$original)
+    try{[IO.Directory]::Move($link,$data)}catch{[IO.Directory]::Move($original,$data);throw}
+}

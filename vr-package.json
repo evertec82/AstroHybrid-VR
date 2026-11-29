@@ -1,5 +1,5 @@
 {
-    "version":  "0.1.12",
+    "version":  "0.1.13",
     "base_runtime":  "AstroHybrid 1.2.1",
     "game":  {
                  "title_id":  "PPSA21567",
@@ -105,7 +105,7 @@
     "payload":  [
                     {
                         "path":  "AstroHybrid VR Launcher.ps1",
-                        "sha256":  "afffb03ddf8cbbe0ae5f913c0035b59fb428b57efdb0ba345327660232a5d416"
+                        "sha256":  "7d415b8064bcd1e7049eeddb319a4877526fb36ca2defa73a29d9f7e8aa4a764"
                     },
                     {
                         "path":  "Build/FrameGeneration/BUILD_PROVENANCE.json",
@@ -821,11 +821,11 @@
                     },
                     {
                         "path":  "Build/HeadsetProjectionPreview/kyty_gpu.dll",
-                        "sha256":  "ad8561fb045b4fa3f944d73f0cc99e77900a9813a0071978a6814b282427ce9d"
+                        "sha256":  "03bcb93a888a92418a8d3eae5b0ee7d6cf2bbe697504cfab03f5d335185b7a4c"
                     },
                     {
                         "path":  "Build/HeadsetProjectionPreview/kyty_gpu.dlss.dll",
-                        "sha256":  "ad8561fb045b4fa3f944d73f0cc99e77900a9813a0071978a6814b282427ce9d"
+                        "sha256":  "03bcb93a888a92418a8d3eae5b0ee7d6cf2bbe697504cfab03f5d335185b7a4c"
                     },
                     {
                         "path":  "Build/RunHybrid/assets/cursors/drawing.png",
@@ -985,7 +985,7 @@
                     },
                     {
                         "path":  "Install-HudLayout.ps1",
-                        "sha256":  "83ebd2c180798d98c25b10f46bd354c94d1fb94c0827d38d72ee12a3082ff28b"
+                        "sha256":  "c75f87780abbc18f1b4ceb9f2ebb2a8661090edffa012b00b755123db74fa889"
                     },
                     {
                         "path":  "Install-VR.ps1",
@@ -1001,11 +1001,11 @@
                     },
                     {
                         "path":  "Play AstroHybrid VR.bat",
-                        "sha256":  "5813246eabecc14d63181836404c19d37b052718409ecc9ea5fb7e6b1cabade1"
+                        "sha256":  "af708bffdac3ea4078b7f8fa3ca2eb903ea3b668e2cf7c650f830dfec10239c6"
                     },
                     {
                         "path":  "README.md",
-                        "sha256":  "d39ff0511df552a699ea876c12002a4ecadc195bce442e077d0ac808e14b14d6"
+                        "sha256":  "0e42371592b7c89412385fbaecca376b60273c709d6670f917a0bdffddc80918"
                     },
                     {
                         "path":  "VR-support/libSceVideoOut.prx",

@@ -2402,7 +2402,7 @@ index f0416c76..c5138b0a 100644
  }
  
 diff --git a/src/graphics/host_gpu/graphicContext.h b/src/graphics/host_gpu/graphicContext.h
-index ed299289..dea78665 100644
+index ed299289..3cf0d0ef 100644
 --- a/src/graphics/host_gpu/graphicContext.h
 +++ b/src/graphics/host_gpu/graphicContext.h
 @@ -11,6 +11,7 @@
@@ -2493,7 +2493,15 @@ index ed299289..dea78665 100644
  	mutable std::mutex                                 m_format_properties_mutex;
  	mutable std::map<vk::Format, vk::FormatProperties> m_format_properties;
  	mutable std::mutex                                 m_image_format_properties_mutex;
-@@ -345,6 +371,9 @@ struct VulkanImage {
+@@ -333,6 +359,7 @@ struct VulkanImage {
+ 	// Only pointer-free, ordinary optimal images are eligible for native recycling.
+ 	// Guest contents, views and layout tracking are never retained across owners.
+ 	bool                         pool_eligible = false;
++	bool                         device_local  = true;
+ 	vk::ImageCreateInfo          pool_create_info {};
+ 	// KYTY_TEXTURE_SPARSE_RESIDENCY: a sparse residency image (allocation is null) and its memory.
+ 	struct SparseState {
+@@ -345,6 +372,9 @@ struct VulkanImage {
  		uint64_t                   block_size       = 0;
  		uint32_t                   memory_type_bits = 0;
  		uint64_t                   bytes            = 0;
@@ -2662,7 +2670,7 @@ index becac0f0..36331355 100644
  		if (m_owner.load(std::memory_order_relaxed) != CurrentThread()) {
  			EXIT("region tracking lock released by non-owner\n");
 diff --git a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
-index 13dabc7b..a4a534cf 100644
+index 13dabc7b..a5e1b290 100644
 --- a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
 +++ b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
 @@ -1,4 +1,8 @@
@@ -3273,7 +3281,25 @@ index 13dabc7b..a4a534cf 100644
  		if (IsBufferInvalid(id)) {
  			continue;
  		}
-@@ -5333,20 +5524,28 @@ void BufferCache::RunGarbageCollector() {
+@@ -5304,8 +5495,15 @@ void BufferCache::RunGarbageCollector() {
+ 		if (frame != m_budget_frame) {
+ 			m_budget_frame    = frame;
+ 			const auto budget = m_graphics.GetTotalMemoryBudget();
+-			m_budget_trigger  = VramBudget::BufferTrigger(budget);
+-			m_budget_critical = VramBudget::BufferCritical(budget);
++			if (m_pressure_frames != 0) {
++				// Frame-aged pressure retirement never touches GPU-dirty buffers, so it can trim
++				// dead clean buffers alongside images before VRAM reaches 100% of the budget.
++				m_budget_trigger  = VramBudget::ImageTrigger(budget);
++				m_budget_critical = VramBudget::Critical(budget);
++			} else {
++				m_budget_trigger  = VramBudget::BufferTrigger(budget);
++				m_budget_critical = VramBudget::BufferCritical(budget);
++			}
+ 		}
+ 		trigger  = m_budget_trigger;
+ 		critical = m_budget_critical;
+@@ -5333,20 +5531,28 @@ void BufferCache::RunGarbageCollector() {
  	const uint64_t age        = std::min<uint64_t>(aggressive ? 80 : 160, tick);
  	const size_t   limit      = aggressive ? 64 : 32;
  
@@ -3305,7 +3331,7 @@ index 13dabc7b..a4a534cf 100644
  		} else {
  			m_memory_tracker.UntrackMemory(buffer.CpuAddress(), buffer.Size());
  			DeleteBuffer(id);
-@@ -5354,7 +5553,7 @@ void BufferCache::RunGarbageCollector() {
+@@ -5354,7 +5560,7 @@ void BufferCache::RunGarbageCollector() {
  		}
  		return ++retire_count == limit;
  	});
@@ -3314,7 +3340,7 @@ index 13dabc7b..a4a534cf 100644
  		return;
  	}
  
-@@ -5362,7 +5561,7 @@ void BufferCache::RunGarbageCollector() {
+@@ -5362,7 +5568,7 @@ void BufferCache::RunGarbageCollector() {
  	const auto completion_tick = m_scheduler.CurrentTick();
  	m_scheduler.Wait(completion_tick);
  	m_scheduler.WaitPriorityOperations(completion_tick);
@@ -3323,7 +3349,7 @@ index 13dabc7b..a4a534cf 100644
  		auto& buffer = m_slot_buffers[id];
  		m_memory_tracker.UnmarkRegionAsGpuModified(buffer.CpuAddress(), buffer.Size());
  		if (m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size()) ||
-@@ -6133,6 +6332,9 @@ void BufferCache::SettleBdaWrittenRange(uint64_t vaddr, uint64_t size, uint64_t
+@@ -6133,6 +6339,9 @@ void BufferCache::SettleBdaWrittenRange(uint64_t vaddr, uint64_t size, uint64_t
  
  uint32_t BufferCache::ApplyBdaStoreLog(std::span<const FaultManager::BdaStore> stores,
                                         uint64_t shader_hash) {
@@ -3665,7 +3691,7 @@ index 689fcd79..62caba13 100644
  
  private:
 diff --git a/src/graphics/host_gpu/renderer/cache/textureCache.cpp b/src/graphics/host_gpu/renderer/cache/textureCache.cpp
-index aa95affc..09b9600f 100644
+index aa95affc..2aec0b27 100644
 --- a/src/graphics/host_gpu/renderer/cache/textureCache.cpp
 +++ b/src/graphics/host_gpu/renderer/cache/textureCache.cpp
 @@ -1,4 +1,5 @@
@@ -3784,7 +3810,44 @@ index aa95affc..09b9600f 100644
  	if (registered) {
  		RegisterImage(id);
  	}
-@@ -3955,10 +3968,12 @@ void TextureCache::MaterializeCmaskClear(ImageId id, const ImageDesc& desc,
+@@ -1165,7 +1178,17 @@ void TextureCache::DeleteImage(ImageId id) {
+ 		}
+ 	}
+ 	UnregisterImage(id);
+-	if (m_scheduler.Active()) {
++	const auto frame = m_frame.load(std::memory_order_relaxed);
++	const bool immediate_safe =
++	    !m_scheduler.Active() ||
++	    (!image->binding.is_bound && !image->binding.is_target && !image->usage.video_out &&
++	     frame > image->frame_accessed_last + 1 &&
++	     image->tick_accessed_last < m_scheduler.CurrentTick() &&
++	     m_scheduler.IsFree(image->tick_accessed_last));
++	if (immediate_safe) {
++		m_slot_images.erase(id);
++		NoteImageStateChange();
++	} else {
+ 		uint64_t retiring_bytes = 0;
+ 		if (m_pressure_gc_enabled) {
+ 			retiring_bytes = m_graphics.NativeImageBytes(image->backing);
+@@ -1177,9 +1200,6 @@ void TextureCache::DeleteImage(ImageId id) {
+ 			EXIT_IF(retiring_bytes > m_pressure_retirement_bytes);
+ 			m_pressure_retirement_bytes -= retiring_bytes;
+ 		});
+-	} else {
+-		m_slot_images.erase(id);
+-		NoteImageStateChange();
+ 	}
+ }
+ 
+@@ -1230,6 +1250,7 @@ void TextureCache::TouchImage(Image& image) {
+ 		HangTrace::RecordCp(event);
+ 	}
+ 	image.frame_accessed_last = m_frame.load(std::memory_order_relaxed);
++	image.tick_accessed_last  = std::max(image.tick_accessed_last, m_scheduler.CurrentTick());
+ 	if (!image.registered) {
+ 		return;
+ 	}
+@@ -3955,10 +3976,12 @@ void TextureCache::MaterializeCmaskClear(ImageId id, const ImageDesc& desc,
  	// bytes become 0xFF. It needs no readback; the DCC helper when KYTY_DCC_GPU=1 created it,
  	// otherwise a CMASK-only instance.
  	// KYTY_CMASK_NATIVE=0 decides them by readback instead.
@@ -3799,7 +3862,7 @@ index aa95affc..09b9600f 100644
  	static_assert(DccClearHelper::ClearCodes[0] == 0x00);
  	if (native_enabled && m_dcc_clear == nullptr && m_cmask_clear == nullptr) {
  		m_cmask_clear = std::make_unique<DccClearHelper>(m_graphics, m_scheduler);
-@@ -4438,13 +4453,15 @@ Mode GetMode() {
+@@ -4438,13 +4461,15 @@ Mode GetMode() {
  }
  
  bool StatsEnabled() {
@@ -3817,7 +3880,7 @@ index aa95affc..09b9600f 100644
  	return enabled || GetMode() == Mode::Verify || GetMode() == Mode::Exit;
  }
  
-@@ -5446,7 +5463,7 @@ uint64_t TextureCache::MaterializeOwnedBytes(GuestRange range, ImageId only, Ima
+@@ -5446,7 +5471,7 @@ uint64_t TextureCache::MaterializeOwnedBytes(GuestRange range, ImageId only, Ima
  	// Scratch buffers from the tiler stay alive until this operation's last tick (tiler.h).
  	const TileManager::ScratchHold scratch_hold(m_tiler);
  	if (!AliasBytesEnabled() || range.Empty() || !m_scheduler.Active() ||
@@ -3826,7 +3889,7 @@ index aa95affc..09b9600f 100644
  		return 0;
  	}
  	struct Owner {
-@@ -5770,10 +5787,12 @@ uint64_t BufferCache::RecordImageDownload(Buffer& buffer, ImageId id, bool skip_
+@@ -5770,10 +5795,12 @@ uint64_t BufferCache::RecordImageDownload(Buffer& buffer, ImageId id, bool skip_
  // range GPU-dirty until a readback, and images created there later start from those bytes; the
  // Sky Garden water sampled such stale data (a never-written quarter-res input) and rendered white.
  bool BufferCache::ImageWritebackOnGpuWriteEnabled() {
@@ -3841,7 +3904,7 @@ index aa95affc..09b9600f 100644
  	return enabled;
  }
  
-@@ -6006,6 +6025,9 @@ void TextureCache::NotePendingWritebackCpuWrite(uint64_t address, uint64_t size)
+@@ -6006,6 +6033,9 @@ void TextureCache::NotePendingWritebackCpuWrite(uint64_t address, uint64_t size)
  
  void TextureCache::WriteBackImageBytes(GuestRange range, const uint8_t* data,
                                         const std::shared_ptr<PendingWriteback>& pending) {
@@ -3851,7 +3914,7 @@ index aa95affc..09b9600f 100644
  	if (pending == nullptr) {
  		LibKernel::Memory::WriteBacking(range.address, data, range.size);
  		return;
-@@ -6568,17 +6590,15 @@ void TextureCache::UnmapMemory(uint64_t address, uint64_t size) {
+@@ -6568,17 +6598,15 @@ void TextureCache::UnmapMemory(uint64_t address, uint64_t size) {
  	}
  }
  
@@ -3875,27 +3938,54 @@ index aa95affc..09b9600f 100644
  	       !image.binding.is_bound && !image.binding.is_target && !image.usage.video_out &&
  	       frame - std::min(frame, image.frame_accessed_last) > min_age;
  }
-@@ -6599,8 +6619,17 @@ bool TextureCache::RunBudgetGarbageCollector(uint64_t frame) {
+@@ -6597,10 +6625,44 @@ bool TextureCache::RunBudgetGarbageCollector(uint64_t frame) {
+ 	m_budget_last     = budget;
+ 	const auto plan   = VramBudget::PlanImages(budget, m_total_used_memory, m_pressure_frames);
  	if (!plan.retire) {
++		// When VRAM has headroom again and host RAM is healthy, gradually migrate clean
++		// system-memory fallback images back to device-local VRAM on next use.
++		if (frame > 2 && !m_graphics.HostMemoryUnderPressure()) {
++			std::vector<ImageId> fallback_candidates;
++			size_t               scanned = 0;
++			m_lru_cache.ForEachItemBelow(m_gc_tick, [&](ImageId id) {
++				const auto* image = m_slot_images.try_get(id);
++				if (image != nullptr && image->registered && !image->backing.device_local &&
++				    image->backing.image != nullptr && !image->backing.sparse &&
++				    IdleRetirable(*image, frame, 2, false)) {
++					fallback_candidates.push_back(id);
++				}
++				return ++scanned >= 512 || fallback_candidates.size() >= 4;
++			});
++			for (const auto id: fallback_candidates) {
++				const auto* image = m_slot_images.try_get(id);
++				if (image != nullptr && !image->backing.device_local &&
++				    IdleRetirable(*image, frame, 2, false)) {
++					FreeImage(id, HangTrace::ImageFreeReason::GarbageCollect);
++					++m_idle_freed;
++				}
++			}
++		}
  		return true;
  	}
 -	const auto before  = m_idle_freed;
 -	m_budget_freed_bytes += RetireUnusedImages(frame, plan.age_frames, 256, plan.bytes);
 +	const auto before = m_idle_freed;
 +	uint64_t   freed  = RetireUnusedImages(frame, plan.age_frames, 256, plan.bytes);
-+	if (freed < plan.bytes) {
++	if (freed < plan.bytes || m_total_used_memory >= VramBudget::Critical(budget)) {
 +		// Reclaim old unbound GPU-modified targets from previous levels/menus before hitting OOM.
 +		const auto stale_age =
 +		    VramBudget::StaleTargetAgeFrames(budget, m_total_used_memory, m_pressure_frames);
 +		if (stale_age != 0) {
-+			freed += RetireUnusedImages(frame, stale_age, 256, plan.bytes - freed, false, true);
++			const uint64_t target_bytes =
++			    freed < plan.bytes ? (plan.bytes - freed) : (budget / 16);
++			freed += RetireUnusedImages(frame, stale_age, 256, target_bytes, false, true);
 +		}
 +	}
 +	m_budget_freed_bytes += freed;
  	m_budget_freed += m_idle_freed - before;
  	return true;
  }
-@@ -6633,8 +6662,45 @@ bool TextureCache::KeptIdlePool(const Image& image) const {
+@@ -6633,8 +6695,45 @@ bool TextureCache::KeptIdlePool(const Image& image) const {
  	return big_budget;
  }
  
@@ -3942,7 +4032,7 @@ index aa95affc..09b9600f 100644
  	if (frame <= min_age) {
  		return 0;
  	}
-@@ -6653,7 +6719,7 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
+@@ -6653,7 +6752,7 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
  	// LRU head) are passed over, not counted as deletions.
  	m_lru_cache.ForEachItemBelow(limit_tick, [&](ImageId id) {
  		const auto* image = m_slot_images.try_get(id);
@@ -3951,7 +4041,7 @@ index aa95affc..09b9600f 100644
  		    !(idle_pass && KeptIdlePool(*image))) {
  			candidates.push_back(id);
  		}
-@@ -6666,7 +6732,7 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
+@@ -6666,7 +6765,7 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
  		}
  		// Freeing a depth image frees its stencil associations: check again.
  		const auto* image = m_slot_images.try_get(id);
@@ -3960,7 +4050,7 @@ index aa95affc..09b9600f 100644
  			continue;
  		}
  		freed += image->AccountedSize();
-@@ -6691,11 +6757,17 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
+@@ -6691,11 +6790,17 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
  void TextureCache::RunGarbageCollector() {
  	std::scoped_lock lock {m_lock};
  	RetireIdlePartialImages();
@@ -3981,7 +4071,7 @@ index aa95affc..09b9600f 100644
  	// Always (one entry per frame): KYTY_VRAM_GC_BUDGET is a live switch and needs recent frames.
  	NoteFrameTick(frame, tick);
  	if (m_idle_frames != 0 && frame >= m_idle_next_frame) {
-@@ -6703,14 +6775,14 @@ void TextureCache::RunGarbageCollector() {
+@@ -6703,14 +6808,14 @@ void TextureCache::RunGarbageCollector() {
  		(void)RetireUnusedImages(frame, m_idle_frames, 512, UINT64_MAX, true);
  	}
  	m_tiler.TrimScratchPool();
@@ -3998,7 +4088,7 @@ index aa95affc..09b9600f 100644
  		return;
  	}
  	if (m_pressure_gc_enabled) {
-@@ -6740,8 +6812,10 @@ void TextureCache::RunGarbageCollector() {
+@@ -6740,8 +6845,10 @@ void TextureCache::RunGarbageCollector() {
  		bool           aggressive = allow_aggressive && m_total_used_memory >= m_critical_gc_memory;
  		const uint64_t age       = std::min<uint64_t>(aggressive ? 160 : pressured ? 80 : 16, tick);
  		size_t         deletions = aggressive ? 40 : pressured ? 20 : 10;
@@ -4011,7 +4101,7 @@ index aa95affc..09b9600f 100644
  		// KYTY_IMAGE_GC_FILTER (default on; =0 counts every entry; chenxiao07/KytyPS5 45beec32a):
  		// the walk passes over the images the loop below keeps, without counting them against the
  		// budget. Those are never used again either, so they stay at the front of the LRU list:
-@@ -6764,10 +6838,11 @@ void TextureCache::RunGarbageCollector() {
+@@ -6764,10 +6871,11 @@ void TextureCache::RunGarbageCollector() {
  			if (m_gc_filter_candidates && kept(id)) {
  				return ++passed >= 4096; // bounded per pass
  			}
@@ -10553,7 +10643,7 @@ index 61898b37..d245ae4d 100644
  }
  
 diff --git a/src/graphics/host_gpu/vma.cpp b/src/graphics/host_gpu/vma.cpp
-index a1bd8541..113e5732 100644
+index a1bd8541..867e7401 100644
 --- a/src/graphics/host_gpu/vma.cpp
 +++ b/src/graphics/host_gpu/vma.cpp
 @@ -20,6 +20,7 @@
@@ -10738,7 +10828,7 @@ index a1bd8541..113e5732 100644
  	}
  	// New levels: [first, end). Levels from tail_first on live in the mip tail, bound as a whole.
  	const auto end        = std::min(state.first_bound, levels);
-@@ -487,19 +569,62 @@ void GraphicContext::BindSparseImageLevels(VulkanImage& image, uint32_t first_le
+@@ -487,19 +569,69 @@ void GraphicContext::BindSparseImageLevels(VulkanImage& image, uint32_t first_le
  	bytes += tail_bytes;
  	if (bytes == 0) {
  		state.first_bound = first;
@@ -10755,6 +10845,7 @@ index a1bd8541..113e5732 100644
 +		create.requiredFlags  = 0;
 +		create.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 +	} else {
++		create.flags         = memory_budget_ext_enabled ? VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT : 0;
 +		create.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 +	}
  	VmaAllocation     allocation = nullptr;
@@ -10771,8 +10862,8 @@ index a1bd8541..113e5732 100644
 +	auto result = allocate();
 +	if (result != vk::Result::eSuccess) {
 +		// Out of video memory (#107: "allocate sparse image memory failed: ErrorOutOfDeviceMemory"
-+		// ended the game). Same policy as CreateImage: drop retained images and retry, then accept
-+		// any memory type the image allows (system memory: slower to sample, but the game goes on).
++		// ended the game). Same policy as CreateImage: drop retained images and retry, then evict
++		// unused cached images before going past budget or falling back to system memory.
 +		ReleaseRetainedMemory();
 +		result = allocate();
 +		if (result != vk::Result::eSuccess) {
@@ -10782,8 +10873,14 @@ index a1bd8541..113e5732 100644
 +				result = allocate();
 +			}
 +		}
++		if (result != vk::Result::eSuccess &&
++		    (create.flags & VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT) != 0) {
++			create.flags &= ~static_cast<VmaAllocationCreateFlags>(VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT);
++			result = allocate();
++		}
 +		if (result != vk::Result::eSuccess && ImageSystemMemoryFallbackEnabled()) {
 +			RecordVramImageCooldown(bytes);
++			create.flags &= ~static_cast<VmaAllocationCreateFlags>(VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT);
 +			create.requiredFlags  = 0;
 +			create.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 +			result                = allocate();
@@ -10806,7 +10903,7 @@ index a1bd8541..113e5732 100644
  	EXIT_IF(info.offset % state.block_size != 0);
  	uint64_t offset = info.offset;
  	for (uint32_t level = first; level < std::min(end, tail_first); ++level) {
-@@ -568,12 +693,13 @@ void GraphicContext::BindSparseImageLevels(VulkanImage& image, uint32_t first_le
+@@ -568,12 +700,13 @@ void GraphicContext::BindSparseImageLevels(VulkanImage& image, uint32_t first_le
  	state.first_bound = first;
  	state.tail_bound |= need_tail;
  	VramStats::Note(VramStats::Kind::Image, true, static_cast<int64_t>(bytes));
@@ -10821,7 +10918,7 @@ index a1bd8541..113e5732 100644
  	}
  	Profiler::CountFrameEvent(Profiler::FrameEvent::NativeImagePoolRemovedBytes,
  	                          m_retired_image_bytes);
-@@ -591,9 +717,54 @@ uint64_t GraphicContext::ReleaseRetainedMemory() {
+@@ -591,9 +724,54 @@ uint64_t GraphicContext::ReleaseRetainedMemory() {
  	return bytes;
  }
  
@@ -10878,7 +10975,7 @@ index a1bd8541..113e5732 100644
  		return;
  	}
  	// Called per garbage collection (every completed submission): look at most every 100 ms.
-@@ -602,12 +773,42 @@ void GraphicContext::TrimRetiredImages() {
+@@ -602,12 +780,47 @@ void GraphicContext::TrimRetiredImages() {
  		return;
  	}
  	m_retired_trim_next = now + std::chrono::milliseconds(100);
@@ -10900,12 +10997,17 @@ index a1bd8541..113e5732 100644
 +			                 status.ullAvailPageFile < (was_low ? 4 * gib : 2 * gib);
 +			m_host_memory_pressure.store(low, std::memory_order_relaxed);
 +			if (low != was_low) {
-+				const auto released = low ? ReleaseRetainedMemory() : 0;
++				auto released = low ? ReleaseRetainedMemory() : 0;
++				if (low) {
++					released += RelieveMemoryPressure(512ull * 1024ull * 1024ull);
++				}
 +				std::printf("AstroHybrid VR host memory pressure %s: %.0f MiB RAM free, %.0f MiB "
 +				            "commit available, %.0f MiB retired images released\n",
 +				            low ? "entered" : "cleared", VramStats::ToMiB(uint64_t(status.ullAvailPhys)),
 +				            VramStats::ToMiB(uint64_t(status.ullAvailPageFile)), VramStats::ToMiB(released));
 +				std::fflush(stdout);
++			} else if (low) {
++				(void)RelieveMemoryPressure(256ull * 1024ull * 1024ull);
 +			}
 +		}
 +	}
@@ -10922,7 +11024,7 @@ index a1bd8541..113e5732 100644
  		EXIT_IF(retired.bytes > m_retired_image_bytes);
  		m_retired_image_bytes -= retired.bytes;
  		Profiler::CountFrameEvent(Profiler::FrameEvent::NativeImagePoolRemovedBytes, retired.bytes);
-@@ -641,6 +842,20 @@ void GraphicContext::ReportVramStats() {
+@@ -641,6 +854,20 @@ void GraphicContext::ReportVramStats() {
  		return;
  	}
  	using VramStats::ToMiB;
@@ -10943,7 +11045,7 @@ index a1bd8541..113e5732 100644
  	const auto& properties = GetPhysicalDeviceMemoryProperties();
  	VmaBudget   budgets[VK_MAX_MEMORY_HEAPS] {};
  	vmaGetHeapBudgets(allocator, budgets);
-@@ -691,11 +906,13 @@ void GraphicContext::ReportVramStats() {
+@@ -691,11 +918,13 @@ void GraphicContext::ReportVramStats() {
  		pool_bytes = m_retired_image_bytes;
  		pool_count = m_retired_images.size();
  	}
@@ -10959,7 +11061,7 @@ index a1bd8541..113e5732 100644
  	// The driver's local memory (outside VMA) follows the largest per-invocation footprint.
  	const auto function_storage = VramStats::FunctionStorageMax();
  	VramStats::Line("Function-storage arrays: largest per invocation %llu bytes declared, %llu bytes given to "
-@@ -744,7 +961,10 @@ uint32_t GraphicContext::GetHeapUsage(std::span<HeapUsage, VK_MAX_MEMORY_HEAPS>
+@@ -744,7 +973,10 @@ uint32_t GraphicContext::GetHeapUsage(std::span<HeapUsage, VK_MAX_MEMORY_HEAPS>
  	return count;
  }
  
@@ -10971,7 +11073,7 @@ index a1bd8541..113e5732 100644
  	if (allocator == nullptr) {
  		return 0;
  	}
-@@ -767,6 +987,9 @@ uint64_t GraphicContext::GetTotalMemoryBudget() const {
+@@ -767,6 +999,9 @@ uint64_t GraphicContext::GetTotalMemoryBudget() const {
  			usage += CanReportMemoryUsage() ? budgets[heap].usage : 0;
  		}
  	}
@@ -10981,8 +11083,17 @@ index a1bd8541..113e5732 100644
  	if (const auto cap = BudgetCapBytes(); cap != 0) {
  		budget = std::min(budget, cap);
  	}
-@@ -809,31 +1032,76 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
+@@ -805,35 +1040,98 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
+ 		                                                 : Profiler::FrameEvent::NativeImagePoolMisses);
+ 	}
+ 	const bool pool_hit = image.image != nullptr;
+-	if (image.image == nullptr) {
++	if (pool_hit) {
++		image.device_local = true;
++	} else {
  		VmaAllocationCreateInfo alloc_info {};
++		alloc_info.flags =
++		    memory_budget_ext_enabled ? VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT : 0;
  		alloc_info.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
  		auto allocate = [&] {
 +			if (alloc_info.requiredFlags != 0 && DebugFailImageAllocation()) {
@@ -11014,12 +11125,17 @@ index a1bd8541..113e5732 100644
 +			return r == vk::Result::eErrorOutOfDeviceMemory || r == vk::Result::eErrorOutOfHostMemory ||
 +			       r == vk::Result::eErrorFragmentedPool || r == vk::Result::eErrorFragmentation;
 +		};
++		const bool critical_target = static_cast<bool>(
++		    image_info.usage &
++		    (vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eDepthStencilAttachment |
++		     vk::ImageUsageFlagBits::eStorage));
 +		const uint64_t est_image_bytes =
 +		    static_cast<uint64_t>(image_info.extent.width) * image_info.extent.height *
 +		    std::max<uint32_t>(1u, image_info.extent.depth) *
 +		    std::max<uint32_t>(1u, image_info.arrayLayers) * 4ull;
-+		if (alloc_info.requiredFlags == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT &&
++		if (!critical_target && alloc_info.requiredFlags == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT &&
 +		    InVramImageCooldown(est_image_bytes)) {
++			alloc_info.flags &= ~static_cast<VmaAllocationCreateFlags>(VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT);
 +			alloc_info.requiredFlags  = 0;
 +			alloc_info.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 +		}
@@ -11044,11 +11160,20 @@ index a1bd8541..113e5732 100644
 +				}
 +			}
 +		}
++		if (memory_failure(result) &&
++		    (alloc_info.flags & VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT) != 0) {
++			// Still try device-local VRAM past the budget estimate before spilling to system memory.
++			alloc_info.flags &= ~static_cast<VmaAllocationCreateFlags>(VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT);
++			result = allocate();
++		}
 +		if (memory_failure(result) && ImageSystemMemoryFallbackEnabled()) {
  			// From chenxiao07/KytyPS5 86910c0d2: out of video memory, the image goes to any memory
  			// type the driver allows for it (NVIDIA: system memory for optimal images). Slower to
  			// sample, but the game goes on instead of ending at "failed to create image".
-+			RecordVramImageCooldown(est_image_bytes);
++			if (!critical_target) {
++				RecordVramImageCooldown(est_image_bytes);
++			}
++			alloc_info.flags &= ~static_cast<VmaAllocationCreateFlags>(VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT);
  			alloc_info.requiredFlags  = 0;
  			alloc_info.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
  			result                    = allocate();
@@ -11061,7 +11186,7 @@ index a1bd8541..113e5732 100644
  			static std::atomic<uint32_t> reported {0};
  			if (reported.fetch_add(1, std::memory_order_relaxed) < 8) {
  				std::fprintf(stderr, "Vulkan: video memory full, %s: %ux%ux%u format=%d layers=%u levels=%u "
-@@ -847,6 +1115,10 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
+@@ -847,9 +1145,16 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
  			}
  		}
  		if (result != vk::Result::eSuccess) {
@@ -11072,7 +11197,38 @@ index a1bd8541..113e5732 100644
  			LogMemoryBudget();
  			return false;
  		}
-@@ -926,27 +1198,32 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
++		VkMemoryPropertyFlags properties = 0;
++		vmaGetAllocationMemoryProperties(allocator, image.allocation, &properties);
++		image.device_local = (properties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+ 	}
+ 
+ 	if (HangTrace::Enabled()) {
+@@ -863,7 +1168,7 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
+ 	if (VramStats::Enabled()) {
+ 		VmaAllocationInfo allocation_info {};
+ 		vmaGetAllocationInfo(allocator, image.allocation, &allocation_info);
+-		VramStats::Note(VramStats::Kind::Image, true, static_cast<int64_t>(allocation_info.size));
++		VramStats::Note(VramStats::Kind::Image, image.device_local, static_cast<int64_t>(allocation_info.size));
+ 	}
+ 
+ 	image.format     = image_info.format;
+@@ -876,8 +1181,8 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
+ 	image.flags      = image_info.flags;
+ 	image.state      = {.layout = image_info.initialLayout};
+ 	image.subresource_states.clear();
+-	image.pool_eligible = recycle;
+-	image.pool_create_info = recycle ? image_info : vk::ImageCreateInfo {};
++	image.pool_eligible = recycle && image.device_local;
++	image.pool_create_info = image.pool_eligible ? image_info : vk::ImageCreateInfo {};
+ 
+ 	return true;
+ }
+@@ -922,31 +1227,36 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
+ 	if (VramStats::Enabled()) {
+ 		VmaAllocationInfo allocation_info {};
+ 		vmaGetAllocationInfo(allocator, image.allocation, &allocation_info);
+-		VramStats::Note(VramStats::Kind::Image, true, -static_cast<int64_t>(allocation_info.size));
++		VramStats::Note(VramStats::Kind::Image, image.device_local, -static_cast<int64_t>(allocation_info.size));
  	}
  	bool retained = false;
  	if (image.pool_eligible && NativeImagePoolEnabled()) {
@@ -11119,7 +11275,7 @@ index a1bd8541..113e5732 100644
  				m_retired_images.push_back({image.pool_create_info, image.image, image.allocation, bytes,
  				                            std::chrono::steady_clock::now()});
  				m_retired_image_bytes += bytes;
-@@ -957,7 +1234,7 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
+@@ -957,7 +1267,7 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
  		}
  	}
  	if (!retained) {
@@ -11129,7 +11285,7 @@ index a1bd8541..113e5732 100644
  	image.image      = nullptr;
  	image.allocation = nullptr;
 diff --git a/src/graphics/host_gpu/vramBudget.h b/src/graphics/host_gpu/vramBudget.h
-index 49752654..50eb3c65 100644
+index 49752654..435b9fd0 100644
 --- a/src/graphics/host_gpu/vramBudget.h
 +++ b/src/graphics/host_gpu/vramBudget.h
 @@ -63,6 +63,17 @@ struct ImagePlan {
@@ -11143,8 +11299,8 @@ index 49752654..50eb3c65 100644
 +		return 0;
 +	}
 +	const auto age = age_frames != 0 ? age_frames : DefaultAgeFrames;
-+	return usage >= Critical(budget) ? std::max<uint64_t>(age * 4, 120)
-+	                                 : std::max<uint64_t>(age * 16, 480);
++	return usage >= Critical(budget) ? std::max<uint64_t>(age * 2, 60)
++	                                 : std::max<uint64_t>(age * 6, 180);
 +}
 +
  } // namespace Libs::Graphics::VramBudget
@@ -15284,7 +15440,7 @@ index 21165e69..69af105a 100644
  		graphic_ctx.device.getQueue(graphic_ctx.transfer_queue_family, 0,
  		                            &graphic_ctx.transfer_queue);
 diff --git a/src/graphics/presentation/window/window.cpp b/src/graphics/presentation/window/window.cpp
-index ae017617..9429aff3 100644
+index ae017617..2ea710d2 100644
 --- a/src/graphics/presentation/window/window.cpp
 +++ b/src/graphics/presentation/window/window.cpp
 @@ -517,6 +517,13 @@ void WindowContext::ProcessEvent(double time_s) {
@@ -15311,6 +15467,16 @@ index ae017617..9429aff3 100644
  	}
  }
  
+@@ -850,6 +860,9 @@ static void WindowCreate(WindowContext& context) {
+ 		SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
+ 	}
+ #endif
++	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
++	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5, "1");
++	SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "1");
+ 	if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+ 		EXIT("%s\n", SDL_GetError());
+ 	}
 diff --git a/src/graphics/shader/recompiler/backend/spirv/SpirvEmitter.cpp b/src/graphics/shader/recompiler/backend/spirv/SpirvEmitter.cpp
 index 75a6cb82..1f27bc60 100644
 --- a/src/graphics/shader/recompiler/backend/spirv/SpirvEmitter.cpp
@@ -15540,7 +15706,7 @@ index b098dee8..cddcbfef 100644
 +
  } // namespace Libs::Graphics::ShaderRecompiler::IR
 diff --git a/src/hybrid/kytyGpuBridge.cpp b/src/hybrid/kytyGpuBridge.cpp
-index b8628fcd..8cc9294d 100644
+index b8628fcd..7cdc3531 100644
 --- a/src/hybrid/kytyGpuBridge.cpp
 +++ b/src/hybrid/kytyGpuBridge.cpp
 @@ -242,9 +242,11 @@ void ApplyPadOutput(int handle, uint32_t& seen, KytyGpuPadOutput& applied) {
@@ -15590,7 +15756,7 @@ index b8628fcd..8cc9294d 100644
  		// KYTY_GPU_FULLSCREEN=1: start in desktop fullscreen with the cursor hidden (F11 or Alt+Enter
  		// still toggles it).
  		if (const char* fullscreen = std::getenv("KYTY_GPU_FULLSCREEN"); fullscreen != nullptr && fullscreen[0] == '1') {
-@@ -931,6 +946,16 @@ extern "C" KYTY_GPU_EXPORT uint64_t KytyGpuQueuePadAudio(uint32_t freq, int is_s
+@@ -931,8 +946,20 @@ extern "C" KYTY_GPU_EXPORT uint64_t KytyGpuQueuePadAudio(uint32_t freq, int is_s
  	if (data == nullptr || frames == 0 || channels == 0 || freq == 0) {
  		return 0;
  	}
@@ -15605,8 +15771,13 @@ index b8628fcd..8cc9294d 100644
 +		return std::max<uint64_t>(1, static_cast<uint64_t>(frames) * 1000000u / freq);
 +	}
  	std::lock_guard lock(g_pad_audio_mutex);
- 	const int controller = ResolvePadAudioController(is_speaker != 0);
+-	const int controller = ResolvePadAudioController(is_speaker != 0);
++	// Always prefer an attached DualSense for both speaker and HD haptic audio so another active
++	// or virtual gamepad on player 1 does not hijack the DualSense's vibration audio stream.
++	const int controller = ResolvePadAudioController(true);
  	if (controller <= 0) {
+ 		return 0;
+ 	}
 diff --git a/src/kernel/memory.cpp b/src/kernel/memory.cpp
 index 6ea7c176..43c74c8d 100644
 --- a/src/kernel/memory.cpp
@@ -15723,7 +15894,7 @@ index 9302f3e3..25171eb7 100644
  		return true;
  	}
 diff --git a/src/libs/controller.cpp b/src/libs/controller.cpp
-index ad393f7e..861bf227 100644
+index ad393f7e..626d931d 100644
 --- a/src/libs/controller.cpp
 +++ b/src/libs/controller.cpp
 @@ -13,6 +13,7 @@
@@ -16056,7 +16227,7 @@ index ad393f7e..861bf227 100644
  }
  
  // ASTROHYBRID_RUMBLE_SCALE=percent (default 100, 0..200): rumble strength for pads other than a
-@@ -933,92 +1071,130 @@ static uint16_t HostRumble(int id, uint8_t motor) {
+@@ -933,92 +1071,156 @@ static uint16_t HostRumble(int id, uint8_t motor) {
  }
  
  void GameController::SetVibration(uint8_t large_motor, uint8_t small_motor) {
@@ -16086,6 +16257,26 @@ index ad393f7e..861bf227 100644
 +	return {m_active_id, Scale(m_vibration[0], scale), Scale(m_vibration[1], scale), duration};
 +}
 +
++static int FindConnectedPs5GamepadId() {
++	SDL_LockJoysticks();
++	int   count  = 0;
++	auto* pads   = SDL_GetGamepads(&count);
++	int   ps5_id = -1;
++	if (pads != nullptr) {
++		for (int i = 0; i < count; i++) {
++			const SDL_JoystickID id = pads[i];
++			if (SDL_GetGamepadFromID(id) != nullptr &&
++			    SDL_GetGamepadTypeForID(id) == SDL_GAMEPAD_TYPE_PS5) {
++				ps5_id = static_cast<int>(id);
++				break;
++			}
++		}
++		SDL_free(pads);
++	}
++	SDL_UnlockJoysticks();
++	return ps5_id;
++}
++
 +void GameController::SendVibration(const VibrationRequest& req) const {
  	// The DualSense haptics backend drives a single pad, so only player 1 uses it.
  	if (m_player == 0 &&
@@ -16096,6 +16287,12 @@ index ad393f7e..861bf227 100644
  
 -	if (m_active_id == HOST_INPUT_CONTROLLER_ID) {
 +	if (req.active_id == HOST_INPUT_CONTROLLER_ID || req.active_id == -1) {
++		if (m_player == 0) {
++			if (const int ps5_id = FindConnectedPs5GamepadId(); ps5_id > 0) {
++				(void)DualSenseHaptics::SetVibration(ps5_id, req.large_motor, req.small_motor,
++				                                     req.duration);
++			}
++		}
  		return;
  	}
  
@@ -16239,7 +16436,7 @@ index ad393f7e..861bf227 100644
  	}
  	return true;
  }
-@@ -1044,13 +1220,13 @@ void GameController::GetTriggerEffectState(int32_t* state) {
+@@ -1044,13 +1246,13 @@ void GameController::GetTriggerEffectState(int32_t* state) {
  	}
  }
  
@@ -16256,7 +16453,7 @@ index ad393f7e..861bf227 100644
  	if ((param.trigger_mask & 0x01u) != 0) {
  		effect.enable_bits |= 0x08;
  		if (!trigger_effect_to_dualsense(param.command[0], effect.left_trigger, scale)) {
-@@ -1063,15 +1239,19 @@ bool GameController::SendTriggerEffect(const PadTriggerEffectParam& param) {
+@@ -1063,15 +1265,19 @@ bool GameController::SendTriggerEffect(const PadTriggerEffectParam& param) {
  			return false;
  		}
  	}
@@ -16282,7 +16479,7 @@ index ad393f7e..861bf227 100644
  }
  
  void GameController::GetConnectionInfo(bool* flag, int* count) {
-@@ -1248,7 +1428,9 @@ static void LogPad(int id) {
+@@ -1248,7 +1454,9 @@ static void LogPad(int id) {
  	             SDL_GetGamepadStringForType(SDL_GetGamepadType(pad)), SDL_GetGamepadVendor(pad),
  	             SDL_GetGamepadProduct(pad),
  	             SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false) ? "yes" : "no",
@@ -16293,7 +16490,7 @@ index ad393f7e..861bf227 100644
  	std::fflush(stderr);
  }
  
-@@ -1321,8 +1503,8 @@ void Connect(int id) {
+@@ -1321,8 +1529,8 @@ void Connect(int id) {
  	}
  	g_pad_players.emplace_back(id, -1);
  	RefreshPlayers();
@@ -16303,7 +16500,7 @@ index ad393f7e..861bf227 100644
  		FollowPad(id, true);
  	}
  }
-@@ -1386,6 +1568,13 @@ void ToggleGyroEmulation(int id) {
+@@ -1386,6 +1594,13 @@ void ToggleGyroEmulation(int id) {
  	}
  }
  
@@ -16317,7 +16514,7 @@ index ad393f7e..861bf227 100644
  void ResetInputState() {
  	for (const auto& player: g_players) {
  		if (player != nullptr) {
-@@ -1402,7 +1591,14 @@ bool IsPlayerConnected(int player) {
+@@ -1402,7 +1617,14 @@ bool IsPlayerConnected(int player) {
  	if (player < 0 || player >= Config::MAX_PLAYERS || g_players[player] == nullptr) {
  		return false;
  	}
@@ -16333,7 +16530,7 @@ index ad393f7e..861bf227 100644
  }
  
  bool GameController::PadOpenArgsAreValid(int user_id, int type, int index) const {
-@@ -1578,6 +1774,12 @@ int KYTY_SYSV_ABI PadResetOrientation(int handle) {
+@@ -1578,6 +1800,12 @@ int KYTY_SYSV_ABI PadResetOrientation(int handle) {
  	}
  
  	PlayerForHandle(handle)->ResetOrientation();
@@ -16346,7 +16543,7 @@ index ad393f7e..861bf227 100644
  	return OK;
  }
  
-@@ -1594,6 +1796,11 @@ int KYTY_SYSV_ABI PadGetControllerInformation(int handle, PadControllerInformati
+@@ -1594,6 +1822,11 @@ int KYTY_SYSV_ABI PadGetControllerInformation(int handle, PadControllerInformati
  	int  connected_count = 0;
  	bool connected       = false;
  	PlayerForHandle(handle)->GetConnectionInfo(&connected, &connected_count);
@@ -16358,7 +16555,7 @@ index ad393f7e..861bf227 100644
  
  	std::memset(info, 0, sizeof(*info));
  
-@@ -1642,6 +1849,30 @@ int KYTY_SYSV_ABI PadReadState(int handle, PadData* data) {
+@@ -1642,6 +1875,30 @@ int KYTY_SYSV_ABI PadReadState(int handle, PadData* data) {
  
  	pad_fill_data(data, state, connected, connected_count);
  
@@ -16389,7 +16586,7 @@ index ad393f7e..861bf227 100644
  	return OK;
  }
  
-@@ -1676,12 +1907,79 @@ int KYTY_SYSV_ABI PadRead(int handle, PadData* data, int num) {
+@@ -1676,12 +1933,79 @@ int KYTY_SYSV_ABI PadRead(int handle, PadData* data, int num) {
  		pad_fill_data(&data[i], states[i], connected, connected_count);
  	}
  
@@ -16470,7 +16667,7 @@ index ad393f7e..861bf227 100644
  
  	if (const auto error = PadCheckHandle(handle); error != OK) {
  		return error;
-@@ -1694,7 +1992,7 @@ int KYTY_SYSV_ABI PadSetVibration(int handle, const PadVibrationParam* param) {
+@@ -1694,7 +2018,7 @@ int KYTY_SYSV_ABI PadSetVibration(int handle, const PadVibrationParam* param) {
  	     "\t small_motor = %d\n",
  	     static_cast<int>(param->large_motor), static_cast<int>(param->small_motor));
  
@@ -16479,7 +16676,7 @@ index ad393f7e..861bf227 100644
  
  	return OK;
  }
-@@ -1711,7 +2009,6 @@ int KYTY_SYSV_ABI PadResetLightBar(int handle) {
+@@ -1711,7 +2035,6 @@ int KYTY_SYSV_ABI PadResetLightBar(int handle) {
  
  int KYTY_SYSV_ABI PadSetLightBar(int handle, const PadLightBarParam* param) {
  	PRINT_NAME();
@@ -16487,7 +16684,7 @@ index ad393f7e..861bf227 100644
  
  	if (const auto error = PadCheckHandle(handle); error != OK) {
  		return error;
-@@ -1727,7 +2024,6 @@ int KYTY_SYSV_ABI PadSetLightBar(int handle, const PadLightBarParam* param) {
+@@ -1727,7 +2050,6 @@ int KYTY_SYSV_ABI PadSetLightBar(int handle, const PadLightBarParam* param) {
  
  int KYTY_SYSV_ABI PadSetTriggerEffect(int handle, const PadTriggerEffectParam* param) {
  	PRINT_NAME();
@@ -17946,7 +18143,7 @@ index 00000000..3630e57e
 +	std::puts("System recenter timing, latched poses, tracking reset, and F9 reset passed");
 +}
 diff --git a/tests/VramBudgetTests.cpp b/tests/VramBudgetTests.cpp
-index ffa688c7..2adda06d 100644
+index ffa688c7..38734add 100644
 --- a/tests/VramBudgetTests.cpp
 +++ b/tests/VramBudgetTests.cpp
 @@ -50,6 +50,10 @@ void TestPlans() {
@@ -17955,8 +18152,8 @@ index ffa688c7..2adda06d 100644
  	Expect(PlanImages(small, 6200 * MiB, 8).age_frames == 4, "a quarter, at least 4 frames");
 +	// Stale GPU-modified targets retire earlier when near critical budget.
 +	Expect(StaleTargetAgeFrames(medium, 5800 * MiB, 0) == 0, "no stale target retirement below trigger");
-+	Expect(StaleTargetAgeFrames(medium, 8 * GiB, 30) == 480, "16x pressure age above trigger");
-+	Expect(StaleTargetAgeFrames(medium, 9 * GiB + 256 * MiB, 8) == 120, "critical stale age floor");
++	Expect(StaleTargetAgeFrames(medium, 8 * GiB, 30) == 180, "6x pressure age above trigger");
++	Expect(StaleTargetAgeFrames(medium, 9 * GiB + 256 * MiB, 8) == 60, "critical stale age floor");
  	// No budget (the driver reports none): nothing.
  	Expect(!PlanImages(0, 5 * GiB, 0).retire, "no budget: no retirement");
  }
