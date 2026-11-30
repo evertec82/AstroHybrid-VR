@@ -2670,7 +2670,7 @@ index becac0f0..36331355 100644
  		if (m_owner.load(std::memory_order_relaxed) != CurrentThread()) {
  			EXIT("region tracking lock released by non-owner\n");
 diff --git a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
-index 13dabc7b..a4a534cf 100644
+index 13dabc7b..39009b4a 100644
 --- a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
 +++ b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
 @@ -1,4 +1,8 @@
@@ -2754,8 +2754,25 @@ index 13dabc7b..a4a534cf 100644
  	return mode;
  }
  
-@@ -1511,7 +1530,7 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
-       m_device_buffer(graphics, scheduler, MemoryUsage::DeviceLocal, 128 * MiB),
+@@ -1502,16 +1521,21 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
+       m_hot_quiet_frames(HotPageQuietFrames()),
+       m_hot_check_limit(HotPageCheckLimit()),
+       m_range_memo(RangeMemoEnabled() ? std::make_unique<RangeMemo[]>(RangeMemoSlots) : nullptr),
+-      m_staging_buffer(graphics, scheduler, MemoryUsage::Upload, UploadRingSize(),
++      m_staging_buffer(graphics, scheduler, MemoryUsage::Upload,
++                       scheduler.Context().IsStereoEyeContext()
++                           ? (SmallUploadRingEnabled() ? 64 * MiB : UploadRingSize() / 2)
++                           : UploadRingSize(),
+                        graphics.transfer_queue != nullptr),
+       m_upload_dma(UploadDma::Create(graphics, scheduler)),
+       m_stream_buffer(graphics, scheduler, MemoryUsage::Stream, 64 * MiB, false, {},
+                       StreamRingHostEnabled()),
+-      m_download_buffer(graphics, scheduler, MemoryUsage::Download, 64 * MiB),
+-      m_device_buffer(graphics, scheduler, MemoryUsage::DeviceLocal, 128 * MiB),
++      m_download_buffer(graphics, scheduler, MemoryUsage::Download,
++                        scheduler.Context().IsStereoEyeContext() ? 16 * MiB : 64 * MiB),
++      m_device_buffer(graphics, scheduler, MemoryUsage::DeviceLocal,
++                      scheduler.Context().IsStereoEyeContext() ? 64 * MiB : 128 * MiB),
        m_texture_cache(texture_cache) {
  	m_range_memo_verify = m_range_memo != nullptr ? RangeMemoVerifyMode() : 0;
 -	if (m_upload_dma != nullptr) {
@@ -2763,7 +2780,7 @@ index 13dabc7b..a4a534cf 100644
  		g_write_drain_dma = m_upload_dma.get(); // KYTY_UPLOAD_DMA_WRITE_DRAIN
  	}
  	m_relaxed_queries = RelaxedQueriesEnabled();
-@@ -1526,7 +1545,7 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
+@@ -1526,7 +1550,7 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
  	m_bda_epoch_verify = m_bda_epoch_skip && m_bda_incremental_sync ? BdaEpochVerifyMode() : 0;
  	if (SyncEpoch::Enabled() && BindingEpochMemoEnabled()) {
  		const bool large      = CpCommit::Enabled(CpCommit::Part::BindSlots);
@@ -2772,7 +2789,7 @@ index 13dabc7b..a4a534cf 100644
  		m_binding_memo        = std::make_unique<BindingMemo[]>(large ? BindingMemoSlotsLarge
  		                                                              : BindingMemoSlots);
  		m_binding_memo_verify = BindingEpochMemoVerifyMode();
-@@ -1538,7 +1557,7 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
+@@ -1538,7 +1562,7 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
  		m_written_sync_skip_verify = EnvVerifyMode("KYTY_WRITTEN_SYNC_SKIP_VERIFY");
  	}
  	m_written_epoch_mode = CommitEpochFastPathMode();
@@ -2781,7 +2798,7 @@ index 13dabc7b..a4a534cf 100644
  		m_written_epoch = std::make_unique<WrittenEpochMemo[]>(WrittenEpochSlots);
  	}
  	m_false_sharing = FalseSharingWritesEnabled();
-@@ -1607,6 +1626,14 @@ BufferCache::~BufferCache() {
+@@ -1607,6 +1631,14 @@ BufferCache::~BufferCache() {
  		m_scheduler.SetSubmitDependency(nullptr, 1);
  	}
  	CompleteAllSideReadbacks();
@@ -2796,7 +2813,7 @@ index 13dabc7b..a4a534cf 100644
  	if (!m_gpu_modified_ranges.Empty()) {
  		EXIT("BufferCache: destroyed with pending GPU-modified ranges\n");
  	}
-@@ -1625,6 +1652,16 @@ void BufferCache::InvalidateMemory(uint64_t vaddr, uint64_t size, bool write_fau
+@@ -1625,6 +1657,16 @@ void BufferCache::InvalidateMemory(uint64_t vaddr, uint64_t size, bool write_fau
  		EXIT("BufferCache: invalid memory-invalidation range\n");
  	}
  	ForgetKnownFills(vaddr, size);
@@ -2813,7 +2830,7 @@ index 13dabc7b..a4a534cf 100644
  	const auto flush = [this, vaddr, size] { ReadMemory(vaddr, size, true); };
  	if (!write_fault) {
  		m_memory_tracker.InvalidateRegion(vaddr, size, flush);
-@@ -1636,9 +1673,23 @@ void BufferCache::InvalidateMemory(uint64_t vaddr, uint64_t size, bool write_fau
+@@ -1636,9 +1678,23 @@ void BufferCache::InvalidateMemory(uint64_t vaddr, uint64_t size, bool write_fau
  	};
  	// Pages fault-ahead opens take writes without faulting: forget their fills first, exactly as
  	// for the faulting range (never GPU-dirty pages, so fills of GPU-owned ranges survive).
@@ -2838,7 +2855,7 @@ index 13dabc7b..a4a534cf 100644
  }
  
  BufferCache::UploadBatch::UploadBatch(BufferCache& cache): m_cache(cache) {
-@@ -1646,11 +1697,9 @@ BufferCache::UploadBatch::UploadBatch(BufferCache& cache): m_cache(cache) {
+@@ -1646,11 +1702,9 @@ BufferCache::UploadBatch::UploadBatch(BufferCache& cache): m_cache(cache) {
  }
  
  BufferCache::UploadBatch::~UploadBatch() {
@@ -2852,7 +2869,7 @@ index 13dabc7b..a4a534cf 100644
  		// The scope exists to record its queued uploads behind one barrier pair. Barriers that
  		// were pending for other reasons (a previous draw's shader-write barrier, deferrable image
  		// transitions) wait for the next flush point as everywhere else: recording them here ended
-@@ -1666,11 +1715,21 @@ BufferCache::UploadBatch::~UploadBatch() {
+@@ -1666,11 +1720,21 @@ BufferCache::UploadBatch::~UploadBatch() {
  	}
  }
  
@@ -2874,7 +2891,7 @@ index 13dabc7b..a4a534cf 100644
  }
  
  void BufferCache::EraseHotShadows(uint64_t vaddr, uint64_t size) {
-@@ -1910,6 +1969,10 @@ private:
+@@ -1910,6 +1974,10 @@ private:
  } // namespace
  
  void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, bool retried_write) {
@@ -2885,7 +2902,7 @@ index 13dabc7b..a4a534cf 100644
  	std::optional<ReadFaultDiagScope> diag;
  	if (ReadFaultDiag::Covers(vaddr, size) && !is_write && !GuestGpu::IsGpuThread()) {
  		diag.emplace(vaddr, m_scheduler.GetMasterSemaphore());
-@@ -2042,7 +2105,9 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, bool
+@@ -2042,7 +2110,9 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, bool
  	// (KYTY_READBACK_SIDE_GPU_THREAD, default on) and wait for the copy themselves: it waits only
  	// for the producing recording, not for the current one, and the current recording is neither
  	// split nor submitted.
@@ -2896,7 +2913,7 @@ index 13dabc7b..a4a534cf 100644
  	const bool side_write = is_write && retried_write && !gpu_thread && m_side != nullptr &&
  	                        g_readback_side_writes.On();
  	const bool side_path  = m_side != nullptr && (!is_write || side_write) &&
-@@ -2081,13 +2146,18 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, bool
+@@ -2081,13 +2151,18 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, bool
  	}
  	if (!side_path) {
  		diag_path("drain-nonside");
@@ -2917,7 +2934,7 @@ index 13dabc7b..a4a534cf 100644
  		record(std::nullopt);
  		return;
  	}
-@@ -2830,8 +2900,8 @@ void BufferCache::IssueEagerReadbacks() {
+@@ -2830,8 +2905,8 @@ void BufferCache::IssueEagerReadbacks() {
  	// packets, never from inside another cache operation: a Submit can also happen inside one
  	// (e.g. a staging-ring wrap during a written upload, with tracker locks held), where issuing
  	// would re-enter the tracker. Submissions without this call simply carry no eager copies.
@@ -2928,7 +2945,7 @@ index 13dabc7b..a4a534cf 100644
  		return;
  	}
  	// This submission is the early flush a recorded writer may have asked for.
-@@ -2997,6 +3067,25 @@ bool BufferCache::TakeEagerFlushRequest(bool in_rendering) {
+@@ -2997,6 +3072,25 @@ bool BufferCache::TakeEagerFlushRequest(bool in_rendering) {
  	return true;
  }
  
@@ -2954,7 +2971,7 @@ index 13dabc7b..a4a534cf 100644
  BufferId BufferCache::FindBuffer(uint64_t vaddr, uint64_t size) {
  	if (vaddr == 0) {
  		return NULL_BUFFER_ID;
-@@ -3686,14 +3775,100 @@ bool BufferCache::VerifyRelaxedSnapshot(uint64_t vaddr, uint64_t size,
+@@ -3686,14 +3780,100 @@ bool BufferCache::VerifyRelaxedSnapshot(uint64_t vaddr, uint64_t size,
  
  std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t size,
                                                         bool is_written, bool is_texel_buffer,
@@ -3057,7 +3074,7 @@ index 13dabc7b..a4a534cf 100644
  	}
  	if (is_written && !is_texel_buffer && m_written_epoch != nullptr && GuestGpu::IsGpuThread()) {
  		return ObtainWrittenEpoch(vaddr, size, {}, false, id);
-@@ -3909,10 +4084,11 @@ void BufferCache::PrintWrittenEpochSummary() {
+@@ -3909,10 +4089,11 @@ void BufferCache::PrintWrittenEpochSummary() {
  	totals.printed_ns = now;
  }
  
@@ -3073,7 +3090,7 @@ index 13dabc7b..a4a534cf 100644
  	const auto* slot =
  	    &m_binding_memo[static_cast<size_t>(BindingMemoHash(vaddr, size) >> m_binding_memo_shift)];
  #if defined(__clang__) || defined(__GNUC__)
-@@ -3922,6 +4098,17 @@ void BufferCache::PrefetchReadBinding(uint64_t vaddr, uint64_t size, bool at_fin
+@@ -3922,6 +4103,17 @@ void BufferCache::PrefetchReadBinding(uint64_t vaddr, uint64_t size, bool at_fin
  #endif
  }
  
@@ -3091,7 +3108,7 @@ index 13dabc7b..a4a534cf 100644
  // KYTY_BINDING_MEMO_STATS=1 (diagnostic, default off): ObtainReadBinding outcomes, one console line
  // every 10 s (GPU thread only).
  namespace {
-@@ -3972,13 +4159,13 @@ void PrintBindingMemoStats() {
+@@ -3972,13 +4164,13 @@ void PrintBindingMemoStats() {
  
  // KYTY_CP_COMMIT_STATS=steps: the memo lookup's time by outcome (diagnostic only).
  std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBinding(uint64_t vaddr, uint64_t size,
@@ -3108,7 +3125,7 @@ index 13dabc7b..a4a534cf 100644
  	const bool hit    = m_last_read_hit;
  	CommitStats::AddSub(hit ? CommitStats::Sub::ReadHit : CommitStats::Sub::ReadMiss,
  	                    CommitStats::Now() - start);
-@@ -3987,7 +4174,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBinding(uint64_t vaddr, uint
+@@ -3987,7 +4179,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBinding(uint64_t vaddr, uint
  }
  
  std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr, uint64_t size,
@@ -3117,7 +3134,7 @@ index 13dabc7b..a4a534cf 100644
  	// KYTY_BINDING_EPOCH_MEMO (bufferCache.h).
  	// KYTY_CP_BINDING_MEMO_PREFETCH (default off, live): issue the read hint before the tracker
  	// query, so its region/serial loads can overlap the random memo-line fetch. This is a CPU cache
-@@ -4002,11 +4189,12 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
+@@ -4002,11 +4194,12 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
  			m_binding_hot_generation = generation;
  		}
  	}
@@ -3135,7 +3152,7 @@ index 13dabc7b..a4a534cf 100644
  	if (!hot_key && g_binding_memo_prefetch.On()) {
  #if defined(__clang__) || defined(__GNUC__)
  		__builtin_prefetch(&memo, 0, 3);
-@@ -4068,7 +4256,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
+@@ -4068,7 +4261,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
  			// memo.signature (checked above), under which the locked query below once passed.
  			const bool fast = !stream && m_binding_memo_cross && memo.clean &&
  			                  m_written_epoch_mode != 0;
@@ -3144,7 +3161,7 @@ index 13dabc7b..a4a534cf 100644
  				cross = true;
  				m_written_epoch_totals.read_fast++;
  			} else {
-@@ -4125,7 +4313,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
+@@ -4125,7 +4318,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
  				if (hot_key) {
  					m_binding_memo_totals.hot_hits++;
  				} else {
@@ -3153,7 +3170,7 @@ index 13dabc7b..a4a534cf 100644
  				}
  			}
  			std::pair<Buffer*, uint64_t> hit {nullptr, memo.offset};
-@@ -4163,8 +4351,9 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
+@@ -4163,8 +4356,9 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
  			return hit;
  		}
  	}
@@ -3164,7 +3181,7 @@ index 13dabc7b..a4a534cf 100644
  		return lean;
  	}
  	BufferId                     obtained {};
-@@ -4178,12 +4367,12 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
+@@ -4178,12 +4372,12 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
  	BufferLookupStats::SetOutcome(result.first == &m_stream_buffer ? LookupOutcome::MissStream
  	                                                               : LookupOutcome::MissCached);
  	const BufferLookupStats::PartScope record_scope(BufferLookupStats::Part::ReadRecord);
@@ -3179,7 +3196,7 @@ index 13dabc7b..a4a534cf 100644
  	if (before == 0 || !m_relaxed_queries || IsBufferInvalid(id) ||
  	    !m_slot_buffers[id].IsInBounds(vaddr, size)) {
  		return false;
-@@ -4227,7 +4416,7 @@ bool BufferCache::TryLeanReadMiss(uint64_t vaddr, uint64_t size, uint64_t epoch,
+@@ -4227,7 +4421,7 @@ bool BufferCache::TryLeanReadMiss(uint64_t vaddr, uint64_t size, uint64_t epoch,
  			}
  		}
  		result = normal;
@@ -3188,7 +3205,7 @@ index 13dabc7b..a4a534cf 100644
  		return true;
  	}
  	TouchBuffer(buffer);
-@@ -4242,7 +4431,7 @@ bool BufferCache::TryLeanReadMiss(uint64_t vaddr, uint64_t size, uint64_t epoch,
+@@ -4242,7 +4436,7 @@ bool BufferCache::TryLeanReadMiss(uint64_t vaddr, uint64_t size, uint64_t epoch,
  	entry.buffer    = &buffer;
  	entry.touched   = m_gc_tick;
  	entry.kind      = BindingMemoKind::Cached;
@@ -3197,7 +3214,7 @@ index 13dabc7b..a4a534cf 100644
  	if (m_binding_hot_enabled) {
  		BindingHotMemoSlot(vaddr, size) = entry;
  	}
-@@ -4252,7 +4441,7 @@ bool BufferCache::TryLeanReadMiss(uint64_t vaddr, uint64_t size, uint64_t epoch,
+@@ -4252,7 +4446,7 @@ bool BufferCache::TryLeanReadMiss(uint64_t vaddr, uint64_t size, uint64_t epoch,
  }
  
  void BufferCache::RecordBinding(uint64_t vaddr, uint64_t size, uint64_t epoch, uint64_t before,
@@ -3206,7 +3223,7 @@ index 13dabc7b..a4a534cf 100644
  	if (before == 0) {
  		return; // a tracker region did not exist yet (its creation made the range CPU-dirty)
  	}
-@@ -4293,7 +4482,7 @@ void BufferCache::RecordBinding(uint64_t vaddr, uint64_t size, uint64_t epoch, u
+@@ -4293,7 +4487,7 @@ void BufferCache::RecordBinding(uint64_t vaddr, uint64_t size, uint64_t epoch, u
  		entry.touched   = m_gc_tick;
  		entry.kind      = BindingMemoKind::Cached;
  	}
@@ -3215,7 +3232,7 @@ index 13dabc7b..a4a534cf 100644
  	if (m_binding_hot_enabled) {
  		BindingHotMemoSlot(vaddr, size) = entry;
  	}
-@@ -4386,7 +4575,7 @@ void BufferCache::PruneDeferredCopies(const CommandRecorder& recorder) {
+@@ -4386,7 +4580,7 @@ void BufferCache::PruneDeferredCopies(const CommandRecorder& recorder) {
  bool BufferCache::TryDeferStreamCopy(uint8_t* mapped, uint64_t vaddr, uint64_t size) {
  	if (!StreamCopyDefer::Enabled() || m_range_memo_verify != 0 || m_binding_memo_verify != 0 ||
  	    !m_stream_buffer.IsCoherent() || !CpCommit::Enabled(CpCommit::Part::StreamRead) ||
@@ -3224,7 +3241,7 @@ index 13dabc7b..a4a534cf 100644
  		return false;
  	}
  	const auto& command  = m_scheduler.Current();
-@@ -4418,7 +4607,7 @@ bool BufferCache::TryDeferStreamCopy(uint8_t* mapped, uint64_t vaddr, uint64_t s
+@@ -4418,7 +4612,7 @@ bool BufferCache::TryDeferStreamCopy(uint8_t* mapped, uint64_t vaddr, uint64_t s
  
  void StreamCopyDefer::NoteGpuOnlyWrite(uint64_t address, uint64_t size) {
  	if (auto* dma = g_write_drain_dma; dma != nullptr && size != 0 && UploadDmaWriteDrainEnabled() &&
@@ -3233,7 +3250,7 @@ index 13dabc7b..a4a534cf 100644
  		(void)dma->DrainHostCopies(address, size, false);
  	}
  	NoteGuestWriteStream(address, size);
-@@ -4429,7 +4618,7 @@ void StreamCopyDefer::NoteGuestWrite(uint64_t address, uint64_t size) {
+@@ -4429,7 +4623,7 @@ void StreamCopyDefer::NoteGuestWrite(uint64_t address, uint64_t size) {
  	// then rewrite memory an earlier upload still has to read, so every queued host copy is made
  	// first.
  	if (auto* dma = g_write_drain_dma; dma != nullptr && size != 0 && UploadDmaWriteDrainEnabled() &&
@@ -3242,7 +3259,7 @@ index 13dabc7b..a4a534cf 100644
  		(void)dma->DrainHostCopies(address, size, true);
  	}
  	NoteGuestWriteStream(address, size);
-@@ -4437,7 +4626,8 @@ void StreamCopyDefer::NoteGuestWrite(uint64_t address, uint64_t size) {
+@@ -4437,7 +4631,8 @@ void StreamCopyDefer::NoteGuestWrite(uint64_t address, uint64_t size) {
  
  void StreamCopyDefer::NoteGuestWriteStream(uint64_t address, uint64_t size) {
  	auto* cache = g_defer_cache;
@@ -3252,7 +3269,7 @@ index 13dabc7b..a4a534cf 100644
  		return;
  	}
  	const auto end = address + size;
-@@ -5243,21 +5433,22 @@ void BufferCache::RetireUnusedBuffers(uint64_t frame, uint64_t min_age) {
+@@ -5243,21 +5438,22 @@ void BufferCache::RetireUnusedBuffers(uint64_t frame, uint64_t min_age) {
  		return;
  	}
  	const auto            limit_tick = std::prev(newer)->second;
@@ -3281,7 +3298,7 @@ index 13dabc7b..a4a534cf 100644
  		if (IsBufferInvalid(id)) {
  			continue;
  		}
-@@ -5333,20 +5524,28 @@ void BufferCache::RunGarbageCollector() {
+@@ -5333,20 +5529,28 @@ void BufferCache::RunGarbageCollector() {
  	const uint64_t age        = std::min<uint64_t>(aggressive ? 80 : 160, tick);
  	const size_t   limit      = aggressive ? 64 : 32;
  
@@ -3313,7 +3330,7 @@ index 13dabc7b..a4a534cf 100644
  		} else {
  			m_memory_tracker.UntrackMemory(buffer.CpuAddress(), buffer.Size());
  			DeleteBuffer(id);
-@@ -5354,7 +5553,7 @@ void BufferCache::RunGarbageCollector() {
+@@ -5354,7 +5558,7 @@ void BufferCache::RunGarbageCollector() {
  		}
  		return ++retire_count == limit;
  	});
@@ -3322,7 +3339,7 @@ index 13dabc7b..a4a534cf 100644
  		return;
  	}
  
-@@ -5362,7 +5561,7 @@ void BufferCache::RunGarbageCollector() {
+@@ -5362,7 +5566,7 @@ void BufferCache::RunGarbageCollector() {
  	const auto completion_tick = m_scheduler.CurrentTick();
  	m_scheduler.Wait(completion_tick);
  	m_scheduler.WaitPriorityOperations(completion_tick);
@@ -3331,7 +3348,7 @@ index 13dabc7b..a4a534cf 100644
  		auto& buffer = m_slot_buffers[id];
  		m_memory_tracker.UnmarkRegionAsGpuModified(buffer.CpuAddress(), buffer.Size());
  		if (m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size()) ||
-@@ -6133,6 +6332,9 @@ void BufferCache::SettleBdaWrittenRange(uint64_t vaddr, uint64_t size, uint64_t
+@@ -6133,6 +6337,9 @@ void BufferCache::SettleBdaWrittenRange(uint64_t vaddr, uint64_t size, uint64_t
  
  uint32_t BufferCache::ApplyBdaStoreLog(std::span<const FaultManager::BdaStore> stores,
                                         uint64_t shader_hash) {
@@ -3673,7 +3690,7 @@ index 689fcd79..62caba13 100644
  
  private:
 diff --git a/src/graphics/host_gpu/renderer/cache/textureCache.cpp b/src/graphics/host_gpu/renderer/cache/textureCache.cpp
-index aa95affc..f12452f5 100644
+index aa95affc..bd36820c 100644
 --- a/src/graphics/host_gpu/renderer/cache/textureCache.cpp
 +++ b/src/graphics/host_gpu/renderer/cache/textureCache.cpp
 @@ -1,4 +1,5 @@
@@ -3891,7 +3908,7 @@ index aa95affc..f12452f5 100644
  	       !image.binding.is_bound && !image.binding.is_target && !image.usage.video_out &&
  	       frame - std::min(frame, image.frame_accessed_last) > min_age;
  }
-@@ -6597,10 +6618,45 @@ bool TextureCache::RunBudgetGarbageCollector(uint64_t frame) {
+@@ -6597,10 +6618,43 @@ bool TextureCache::RunBudgetGarbageCollector(uint64_t frame) {
  	m_budget_last     = budget;
  	const auto plan   = VramBudget::PlanImages(budget, m_total_used_memory, m_pressure_frames);
  	if (!plan.retire) {
@@ -3923,9 +3940,7 @@ index aa95affc..f12452f5 100644
 -	const auto before  = m_idle_freed;
 -	m_budget_freed_bytes += RetireUnusedImages(frame, plan.age_frames, 256, plan.bytes);
 +	const auto   before = m_idle_freed;
-+	const size_t batch  = m_total_used_memory >= budget                        ? 1024u
-+	                    : m_total_used_memory >= VramBudget::Critical(budget) ? 512u
-+	                                                                          : 256u;
++	const size_t batch  = m_total_used_memory >= VramBudget::Critical(budget) ? 512u : 256u;
 +	uint64_t     freed  = RetireUnusedImages(frame, plan.age_frames, batch, plan.bytes);
 +	if (freed < plan.bytes) {
 +		// Reclaim old unbound GPU-modified targets from previous levels/menus before hitting OOM.
@@ -3939,7 +3954,7 @@ index aa95affc..f12452f5 100644
  	m_budget_freed += m_idle_freed - before;
  	return true;
  }
-@@ -6633,8 +6689,45 @@ bool TextureCache::KeptIdlePool(const Image& image) const {
+@@ -6633,8 +6687,45 @@ bool TextureCache::KeptIdlePool(const Image& image) const {
  	return big_budget;
  }
  
@@ -3986,7 +4001,7 @@ index aa95affc..f12452f5 100644
  	if (frame <= min_age) {
  		return 0;
  	}
-@@ -6653,7 +6746,7 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
+@@ -6653,7 +6744,7 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
  	// LRU head) are passed over, not counted as deletions.
  	m_lru_cache.ForEachItemBelow(limit_tick, [&](ImageId id) {
  		const auto* image = m_slot_images.try_get(id);
@@ -3995,7 +4010,7 @@ index aa95affc..f12452f5 100644
  		    !(idle_pass && KeptIdlePool(*image))) {
  			candidates.push_back(id);
  		}
-@@ -6666,7 +6759,7 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
+@@ -6666,7 +6757,7 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
  		}
  		// Freeing a depth image frees its stencil associations: check again.
  		const auto* image = m_slot_images.try_get(id);
@@ -4004,7 +4019,7 @@ index aa95affc..f12452f5 100644
  			continue;
  		}
  		freed += image->AccountedSize();
-@@ -6691,11 +6784,17 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
+@@ -6691,11 +6782,17 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
  void TextureCache::RunGarbageCollector() {
  	std::scoped_lock lock {m_lock};
  	RetireIdlePartialImages();
@@ -4025,7 +4040,7 @@ index aa95affc..f12452f5 100644
  	// Always (one entry per frame): KYTY_VRAM_GC_BUDGET is a live switch and needs recent frames.
  	NoteFrameTick(frame, tick);
  	if (m_idle_frames != 0 && frame >= m_idle_next_frame) {
-@@ -6703,14 +6802,14 @@ void TextureCache::RunGarbageCollector() {
+@@ -6703,14 +6800,14 @@ void TextureCache::RunGarbageCollector() {
  		(void)RetireUnusedImages(frame, m_idle_frames, 512, UINT64_MAX, true);
  	}
  	m_tiler.TrimScratchPool();
@@ -4042,7 +4057,7 @@ index aa95affc..f12452f5 100644
  		return;
  	}
  	if (m_pressure_gc_enabled) {
-@@ -6740,8 +6839,10 @@ void TextureCache::RunGarbageCollector() {
+@@ -6740,8 +6837,10 @@ void TextureCache::RunGarbageCollector() {
  		bool           aggressive = allow_aggressive && m_total_used_memory >= m_critical_gc_memory;
  		const uint64_t age       = std::min<uint64_t>(aggressive ? 160 : pressured ? 80 : 16, tick);
  		size_t         deletions = aggressive ? 40 : pressured ? 20 : 10;
@@ -4055,7 +4070,7 @@ index aa95affc..f12452f5 100644
  		// KYTY_IMAGE_GC_FILTER (default on; =0 counts every entry; chenxiao07/KytyPS5 45beec32a):
  		// the walk passes over the images the loop below keeps, without counting them against the
  		// budget. Those are never used again either, so they stay at the front of the LRU list:
-@@ -6764,10 +6865,11 @@ void TextureCache::RunGarbageCollector() {
+@@ -6764,10 +6863,11 @@ void TextureCache::RunGarbageCollector() {
  			if (m_gc_filter_candidates && kept(id)) {
  				return ++passed >= 4096; // bounded per pass
  			}
@@ -4119,10 +4134,16 @@ index 3ca9f640..30abdda8 100644
  	// passes over sampled-only one-level texture arrays of n MiB and more while the device budget
  	// is 12 GiB or more; pressure and budget collection still take them.
 diff --git a/src/graphics/host_gpu/renderer/cache/uploadDma.cpp b/src/graphics/host_gpu/renderer/cache/uploadDma.cpp
-index cbc17076..ee82c463 100644
+index cbc17076..a99615c8 100644
 --- a/src/graphics/host_gpu/renderer/cache/uploadDma.cpp
 +++ b/src/graphics/host_gpu/renderer/cache/uploadDma.cpp
-@@ -6,6 +6,7 @@
+@@ -1,4 +1,5 @@
+ #include "graphics/host_gpu/renderer/cache/uploadDma.h"
++#include "graphics/host_gpu/renderer/renderContext.h"
+ 
+ #include "common/alignment.h"
+ #include "common/assert.h"
+@@ -6,6 +7,7 @@
  #include "common/liveSwitch.h"
  #include "common/logging/log.h"
  #include "common/profiler.h"
@@ -4130,7 +4151,19 @@ index cbc17076..ee82c463 100644
  #include "graphics/host_gpu/gpuBreadcrumbs.h"
  #include "graphics/host_gpu/graphicContext.h"
  #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
-@@ -484,7 +485,8 @@ void UploadDma::SubmitBatch(std::vector<Job>& jobs) {
+@@ -94,7 +96,10 @@ std::unique_ptr<UploadDma> UploadDma::Create(GraphicContext& graphics, CommandSc
+ 	if (!UploadDmaRequested() || graphics.transfer_queue == nullptr) {
+ 		return nullptr;
+ 	}
+-	const auto ring_mib = std::max<uint64_t>(EnvU64("KYTY_UPLOAD_DMA_MB", 64), 1);
++	const auto configured = std::max<uint64_t>(EnvU64("KYTY_UPLOAD_DMA_MB", 64), 1);
++	const auto ring_mib   = scheduler.Context().IsStereoEyeContext()
++	                            ? std::max<uint64_t>(configured / 2, 16)
++	                            : configured;
+ 	const auto min_kib  = EnvU64("KYTY_UPLOAD_DMA_MIN_KB", 64);
+ 	LOGF("Upload DMA: on, device-local ring %" PRIu64 " MiB, uploads from %" PRIu64
+ 	     " KiB, transfer family %u\n",
+@@ -484,7 +489,8 @@ void UploadDma::SubmitBatch(std::vector<Job>& jobs) {
  	submit.pCommandBufferInfos      = &command_info;
  	submit.signalSemaphoreInfoCount = 1;
  	submit.pSignalSemaphoreInfos    = &signal;
@@ -4140,7 +4173,7 @@ index cbc17076..ee82c463 100644
  	HangWatchdog::Scope native(
  	    "vkQueueSubmit2-transfer",
  	    reinterpret_cast<uint64_t>(static_cast<VkQueue>(m_graphics.transfer_queue)), value,
-@@ -501,8 +503,11 @@ void UploadDma::SubmitBatch(std::vector<Job>& jobs) {
+@@ -501,8 +507,11 @@ void UploadDma::SubmitBatch(std::vector<Job>& jobs) {
  		    reinterpret_cast<uint64_t>(static_cast<VkCommandBuffer>(command)),
  		    std::span(&waited, submit.waitSemaphoreInfoCount), std::span(&signalled, 1));
  	}
@@ -4154,7 +4187,7 @@ index cbc17076..ee82c463 100644
  	// Graphics batches waiting for this value may reach their queue now (SubmitDependency).
  	m_submitted.store(value, std::memory_order_release);
  	m_submitted.notify_all();
-@@ -520,6 +525,7 @@ void UploadDma::HoldWorkerForTest(bool hold) {
+@@ -520,6 +529,7 @@ void UploadDma::HoldWorkerForTest(bool hold) {
  
  void UploadDma::Worker(std::stop_token stop) {
  	KYTY_PROFILER_THREAD("Upload DMA");
@@ -10597,7 +10630,7 @@ index 61898b37..d245ae4d 100644
  }
  
 diff --git a/src/graphics/host_gpu/vma.cpp b/src/graphics/host_gpu/vma.cpp
-index a1bd8541..40365dce 100644
+index a1bd8541..e0415b5f 100644
 --- a/src/graphics/host_gpu/vma.cpp
 +++ b/src/graphics/host_gpu/vma.cpp
 @@ -20,6 +20,7 @@
@@ -11060,7 +11093,7 @@ index a1bd8541..40365dce 100644
  	}
  	constexpr uint64_t system_reserve = 8ull * 1024 * 1024 * 1024;
  	const auto         available      = budget > usage ? budget - usage : uint64_t {0};
-@@ -805,35 +1054,115 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
+@@ -805,35 +1054,101 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
  		                                                 : Profiler::FrameEvent::NativeImagePoolMisses);
  	}
  	const bool pool_hit = image.image != nullptr;
@@ -11120,26 +11153,14 @@ index a1bd8541..40365dce 100644
 +			return allocate();
 +		};
 +		const auto     cap = BudgetCapBytes();
++		(void)cap;
 +		vk::Result     result = vk::Result::eErrorUnknown;
-+		bool           over_budget_spill = false;
 +		if (!critical_target && ImageSystemMemoryFallbackEnabled() && InVramImageCooldown(est_image_bytes)) {
-+			over_budget_spill = true;
 +			result = allocate_host_fallback();
-+		} else if (!critical_target && ImageSystemMemoryFallbackEnabled() && cap != 0 &&
-+		           CanReportMemoryUsage() && GetDeviceMemoryUsage() + est_image_bytes > cap) {
-+			ClearRetiredImages();
-+			(void)RelieveMemoryPressure(std::max<uint64_t>(256ull * 1024 * 1024, est_image_bytes * 4));
-+			if (GetDeviceMemoryUsage() + est_image_bytes > cap) {
-+				RecordVramImageCooldown(est_image_bytes);
-+				over_budget_spill = true;
-+				result = allocate_host_fallback();
-+			} else {
-+				result = allocate();
-+			}
 +		} else {
 +			result = allocate();
 +		}
-+		if (!over_budget_spill && memory_failure(result) && NativeImagePoolEnabled()) {
++		if (memory_failure(result) && NativeImagePoolEnabled()) {
  			// Retained objects are optional. Release them before one allocation retry.
  			ClearRetiredImages();
  			result = allocate();
@@ -11151,7 +11172,7 @@ index a1bd8541..40365dce 100644
 -			alloc_info.requiredFlags  = 0;
 -			alloc_info.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 -			result                    = allocate();
-+		if (!over_budget_spill && memory_failure(result)) {
++		if (memory_failure(result)) {
 +			const uint64_t approx_bytes =
 +			    std::max<uint64_t>(256ull * 1024ull * 1024ull, est_image_bytes * 4);
 +			const uint64_t freed = RelieveMemoryPressure(approx_bytes);
@@ -11164,20 +11185,18 @@ index a1bd8541..40365dce 100644
 +				}
 +			}
 +		}
-+		if (!over_budget_spill && memory_failure(result) && !critical_target &&
-+		    ImageSystemMemoryFallbackEnabled()) {
++		if (memory_failure(result) && !critical_target && ImageSystemMemoryFallbackEnabled()) {
 +			// Do not strip WITHIN_BUDGET_BIT to overcommit WDDM VRAM >100% for sampled textures;
-+			// spill cleanly to host system memory instead.
++			// spill cleanly to host system memory once the driver budget is genuinely full.
 +			RecordVramImageCooldown(est_image_bytes);
 +			result = allocate_host_fallback();
-+		}
-+		if (!over_budget_spill && memory_failure(result) &&
-+		    (alloc_info.flags & VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT) != 0) {
++		} else if (memory_failure(result) &&
++		           (alloc_info.flags & VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT) != 0) {
 +			// Keep render/depth/storage targets in device-local VRAM past budget when allowed.
 +			alloc_info.flags &= ~static_cast<VmaAllocationCreateFlags>(VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT);
 +			result = allocate();
 +		}
-+		if (!over_budget_spill && memory_failure(result) && ImageSystemMemoryFallbackEnabled()) {
++		if (memory_failure(result) && ImageSystemMemoryFallbackEnabled()) {
 +			// From chenxiao07/KytyPS5 86910c0d2: out of video memory, prefer host system memory
 +			// instead of failing image creation with ErrorOutOfDeviceMemory.
 +			if (!critical_target) {
@@ -11187,7 +11206,7 @@ index a1bd8541..40365dce 100644
  			static std::atomic<uint32_t> reported {0};
  			if (reported.fetch_add(1, std::memory_order_relaxed) < 8) {
  				std::fprintf(stderr, "Vulkan: video memory full, %s: %ux%ux%u format=%d layers=%u levels=%u "
-@@ -847,9 +1176,16 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
+@@ -847,9 +1162,16 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
  			}
  		}
  		if (result != vk::Result::eSuccess) {
@@ -11204,7 +11223,7 @@ index a1bd8541..40365dce 100644
  	}
  
  	if (HangTrace::Enabled()) {
-@@ -863,7 +1199,7 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
+@@ -863,7 +1185,7 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
  	if (VramStats::Enabled()) {
  		VmaAllocationInfo allocation_info {};
  		vmaGetAllocationInfo(allocator, image.allocation, &allocation_info);
@@ -11213,7 +11232,7 @@ index a1bd8541..40365dce 100644
  	}
  
  	image.format     = image_info.format;
-@@ -876,8 +1212,8 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
+@@ -876,8 +1198,8 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
  	image.flags      = image_info.flags;
  	image.state      = {.layout = image_info.initialLayout};
  	image.subresource_states.clear();
@@ -11224,7 +11243,7 @@ index a1bd8541..40365dce 100644
  
  	return true;
  }
-@@ -922,31 +1258,36 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
+@@ -922,31 +1244,36 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
  	if (VramStats::Enabled()) {
  		VmaAllocationInfo allocation_info {};
  		vmaGetAllocationInfo(allocator, image.allocation, &allocation_info);
@@ -11276,7 +11295,7 @@ index a1bd8541..40365dce 100644
  				m_retired_images.push_back({image.pool_create_info, image.image, image.allocation, bytes,
  				                            std::chrono::steady_clock::now()});
  				m_retired_image_bytes += bytes;
-@@ -957,7 +1298,7 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
+@@ -957,7 +1284,7 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
  		}
  	}
  	if (!retained) {
@@ -11286,20 +11305,13 @@ index a1bd8541..40365dce 100644
  	image.image      = nullptr;
  	image.allocation = nullptr;
 diff --git a/src/graphics/host_gpu/vramBudget.h b/src/graphics/host_gpu/vramBudget.h
-index 49752654..349449c2 100644
+index 49752654..50eb3c65 100644
 --- a/src/graphics/host_gpu/vramBudget.h
 +++ b/src/graphics/host_gpu/vramBudget.h
-@@ -60,7 +60,24 @@ struct ImagePlan {
- 		return {};
- 	}
- 	const auto age = age_frames != 0 ? age_frames : DefaultAgeFrames;
--	return {true, usage >= Critical(budget) ? std::max<uint64_t>(age / 4, 4) : age, usage - trigger};
-+	const auto effective_age = usage >= budget            ? std::max<uint64_t>(age / 8, 2)
-+	                         : usage >= Critical(budget)  ? std::max<uint64_t>(age / 4, 4)
-+	                                                      : age;
-+	return {true, effective_age, usage - trigger};
-+}
-+
+@@ -63,6 +63,17 @@ struct ImagePlan {
+ 	return {true, usage >= Critical(budget) ? std::max<uint64_t>(age / 4, 4) : age, usage - trigger};
+ }
+ 
 +// Minimum idle age (frames) before proactive budget GC retires unbound GPU-modified targets.
 +[[nodiscard]] constexpr uint64_t StaleTargetAgeFrames(uint64_t budget, uint64_t usage,
 +                                                      uint64_t age_frames) noexcept {
@@ -11307,14 +11319,13 @@ index 49752654..349449c2 100644
 +		return 0;
 +	}
 +	const auto age = age_frames != 0 ? age_frames : DefaultAgeFrames;
-+	if (usage >= BufferCritical(budget)) {
-+		return std::max<uint64_t>(age * 2, 60);
-+	}
 +	return usage >= Critical(budget) ? std::max<uint64_t>(age * 4, 120)
 +	                                 : std::max<uint64_t>(age * 16, 480);
- }
- 
++}
++
  } // namespace Libs::Graphics::VramBudget
+ 
+ #endif /* EMULATOR_SRC_GRAPHICS_HOST_GPU_VRAMBUDGET_H_ */
 diff --git a/src/graphics/host_gpu/vulkanCommon.cpp b/src/graphics/host_gpu/vulkanCommon.cpp
 index 35a26c3e..3bc6766d 100644
 --- a/src/graphics/host_gpu/vulkanCommon.cpp
@@ -18152,19 +18163,19 @@ index 00000000..3630e57e
 +	std::puts("System recenter timing, latched poses, tracking reset, and F9 reset passed");
 +}
 diff --git a/tests/VramBudgetTests.cpp b/tests/VramBudgetTests.cpp
-index ffa688c7..0704427e 100644
+index ffa688c7..89ede885 100644
 --- a/tests/VramBudgetTests.cpp
 +++ b/tests/VramBudgetTests.cpp
 @@ -50,6 +50,12 @@ void TestPlans() {
  	// KYTY_VRAM_PRESSURE_FRAMES as the age, and its floor of 4 frames.
  	Expect(PlanImages(small, 5800 * MiB, 60).age_frames == 60, "age from KYTY_VRAM_PRESSURE_FRAMES");
  	Expect(PlanImages(small, 6200 * MiB, 8).age_frames == 4, "a quarter, at least 4 frames");
-+	Expect(PlanImages(small, 6500 * MiB, 16).age_frames == 2, "at or above planning budget scales down to 2 frames");
++	Expect(PlanImages(small, 6500 * MiB, 16).age_frames == 4, "stays >= 4 frames above budget to avoid head-turn thrash");
 +	// Stale GPU-modified targets retire earlier when near critical budget.
 +	Expect(StaleTargetAgeFrames(medium, 5800 * MiB, 0) == 0, "no stale target retirement below trigger");
 +	Expect(StaleTargetAgeFrames(medium, 8 * GiB, 30) == 480, "16x pressure age above trigger");
 +	Expect(StaleTargetAgeFrames(medium, 9 * GiB + 256 * MiB, 8) == 120, "critical stale age floor");
-+	Expect(StaleTargetAgeFrames(medium, BufferCritical(medium), 16) == 60, "over-budget emergency stale age floor");
++	Expect(StaleTargetAgeFrames(medium, BufferCritical(medium), 16) == 120, "keeps safe 120-frame critical target age");
  	// No budget (the driver reports none): nothing.
  	Expect(!PlanImages(0, 5 * GiB, 0).retire, "no budget: no retirement");
  }
