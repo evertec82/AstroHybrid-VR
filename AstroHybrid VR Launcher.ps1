@@ -270,7 +270,7 @@ function Start-Game($settings) {
     $budgetCapMb = if ($constrainedVram) {
         $vramMb = [Math]::Floor($vramBytes / 1MB)
         $fgReserveMb = if ($settings.FrameGeneration) { 512 } else { 0 }
-        $reserveMb = [Math]::Max(2560, [Math]::Floor($vramMb * 0.20)) + $fgReserveMb
+        $reserveMb = [Math]::Max(2560, [Math]::Floor($vramMb * 0.25)) + $fgReserveMb
         [string][int][Math]::Max(6144, $vramMb - $reserveMb)
     } else {
         '23552'
@@ -313,9 +313,9 @@ function Start-Game($settings) {
         # 16 GB and smaller GPUs need host staging/stream rings, real compositor headroom, and steady
         # level/pressure eviction without thrashing active scene textures on quick head turns.
         $environment['KYTY_VRAM_GC_BUDGET']='1'
-        $environment['KYTY_VRAM_IDLE_FRAMES']='180'
+        $environment['KYTY_VRAM_IDLE_FRAMES']='120'
         $environment['KYTY_VRAM_PRESSURE_FRAMES']='16'
-        $environment['KYTY_VRAM_IDLE_BUFFER_FRAMES']='300'
+        $environment['KYTY_VRAM_IDLE_BUFFER_FRAMES']='240'
         $environment['KYTY_VRAM_PRESSURE_BUFFER_FRAMES']='24'
         $environment['KYTY_NATIVE_IMAGE_POOL_MB']='16'
         $environment['KYTY_NATIVE_IMAGE_POOL_IDLE_MS']='1000'

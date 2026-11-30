@@ -2670,7 +2670,7 @@ index becac0f0..36331355 100644
  		if (m_owner.load(std::memory_order_relaxed) != CurrentThread()) {
  			EXIT("region tracking lock released by non-owner\n");
 diff --git a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
-index 13dabc7b..39009b4a 100644
+index 13dabc7b..a4a534cf 100644
 --- a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
 +++ b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
 @@ -1,4 +1,8 @@
@@ -2754,25 +2754,8 @@ index 13dabc7b..39009b4a 100644
  	return mode;
  }
  
-@@ -1502,16 +1521,21 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
-       m_hot_quiet_frames(HotPageQuietFrames()),
-       m_hot_check_limit(HotPageCheckLimit()),
-       m_range_memo(RangeMemoEnabled() ? std::make_unique<RangeMemo[]>(RangeMemoSlots) : nullptr),
--      m_staging_buffer(graphics, scheduler, MemoryUsage::Upload, UploadRingSize(),
-+      m_staging_buffer(graphics, scheduler, MemoryUsage::Upload,
-+                       scheduler.Context().IsStereoEyeContext()
-+                           ? (SmallUploadRingEnabled() ? 64 * MiB : UploadRingSize() / 2)
-+                           : UploadRingSize(),
-                        graphics.transfer_queue != nullptr),
-       m_upload_dma(UploadDma::Create(graphics, scheduler)),
-       m_stream_buffer(graphics, scheduler, MemoryUsage::Stream, 64 * MiB, false, {},
-                       StreamRingHostEnabled()),
--      m_download_buffer(graphics, scheduler, MemoryUsage::Download, 64 * MiB),
--      m_device_buffer(graphics, scheduler, MemoryUsage::DeviceLocal, 128 * MiB),
-+      m_download_buffer(graphics, scheduler, MemoryUsage::Download,
-+                        scheduler.Context().IsStereoEyeContext() ? 16 * MiB : 64 * MiB),
-+      m_device_buffer(graphics, scheduler, MemoryUsage::DeviceLocal,
-+                      scheduler.Context().IsStereoEyeContext() ? 64 * MiB : 128 * MiB),
+@@ -1511,7 +1530,7 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
+       m_device_buffer(graphics, scheduler, MemoryUsage::DeviceLocal, 128 * MiB),
        m_texture_cache(texture_cache) {
  	m_range_memo_verify = m_range_memo != nullptr ? RangeMemoVerifyMode() : 0;
 -	if (m_upload_dma != nullptr) {
@@ -2780,7 +2763,7 @@ index 13dabc7b..39009b4a 100644
  		g_write_drain_dma = m_upload_dma.get(); // KYTY_UPLOAD_DMA_WRITE_DRAIN
  	}
  	m_relaxed_queries = RelaxedQueriesEnabled();
-@@ -1526,7 +1550,7 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
+@@ -1526,7 +1545,7 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
  	m_bda_epoch_verify = m_bda_epoch_skip && m_bda_incremental_sync ? BdaEpochVerifyMode() : 0;
  	if (SyncEpoch::Enabled() && BindingEpochMemoEnabled()) {
  		const bool large      = CpCommit::Enabled(CpCommit::Part::BindSlots);
@@ -2789,7 +2772,7 @@ index 13dabc7b..39009b4a 100644
  		m_binding_memo        = std::make_unique<BindingMemo[]>(large ? BindingMemoSlotsLarge
  		                                                              : BindingMemoSlots);
  		m_binding_memo_verify = BindingEpochMemoVerifyMode();
-@@ -1538,7 +1562,7 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
+@@ -1538,7 +1557,7 @@ BufferCache::BufferCache(GraphicContext& graphics, CommandScheduler& scheduler,
  		m_written_sync_skip_verify = EnvVerifyMode("KYTY_WRITTEN_SYNC_SKIP_VERIFY");
  	}
  	m_written_epoch_mode = CommitEpochFastPathMode();
@@ -2798,7 +2781,7 @@ index 13dabc7b..39009b4a 100644
  		m_written_epoch = std::make_unique<WrittenEpochMemo[]>(WrittenEpochSlots);
  	}
  	m_false_sharing = FalseSharingWritesEnabled();
-@@ -1607,6 +1631,14 @@ BufferCache::~BufferCache() {
+@@ -1607,6 +1626,14 @@ BufferCache::~BufferCache() {
  		m_scheduler.SetSubmitDependency(nullptr, 1);
  	}
  	CompleteAllSideReadbacks();
@@ -2813,7 +2796,7 @@ index 13dabc7b..39009b4a 100644
  	if (!m_gpu_modified_ranges.Empty()) {
  		EXIT("BufferCache: destroyed with pending GPU-modified ranges\n");
  	}
-@@ -1625,6 +1657,16 @@ void BufferCache::InvalidateMemory(uint64_t vaddr, uint64_t size, bool write_fau
+@@ -1625,6 +1652,16 @@ void BufferCache::InvalidateMemory(uint64_t vaddr, uint64_t size, bool write_fau
  		EXIT("BufferCache: invalid memory-invalidation range\n");
  	}
  	ForgetKnownFills(vaddr, size);
@@ -2830,7 +2813,7 @@ index 13dabc7b..39009b4a 100644
  	const auto flush = [this, vaddr, size] { ReadMemory(vaddr, size, true); };
  	if (!write_fault) {
  		m_memory_tracker.InvalidateRegion(vaddr, size, flush);
-@@ -1636,9 +1678,23 @@ void BufferCache::InvalidateMemory(uint64_t vaddr, uint64_t size, bool write_fau
+@@ -1636,9 +1673,23 @@ void BufferCache::InvalidateMemory(uint64_t vaddr, uint64_t size, bool write_fau
  	};
  	// Pages fault-ahead opens take writes without faulting: forget their fills first, exactly as
  	// for the faulting range (never GPU-dirty pages, so fills of GPU-owned ranges survive).
@@ -2855,7 +2838,7 @@ index 13dabc7b..39009b4a 100644
  }
  
  BufferCache::UploadBatch::UploadBatch(BufferCache& cache): m_cache(cache) {
-@@ -1646,11 +1702,9 @@ BufferCache::UploadBatch::UploadBatch(BufferCache& cache): m_cache(cache) {
+@@ -1646,11 +1697,9 @@ BufferCache::UploadBatch::UploadBatch(BufferCache& cache): m_cache(cache) {
  }
  
  BufferCache::UploadBatch::~UploadBatch() {
@@ -2869,7 +2852,7 @@ index 13dabc7b..39009b4a 100644
  		// The scope exists to record its queued uploads behind one barrier pair. Barriers that
  		// were pending for other reasons (a previous draw's shader-write barrier, deferrable image
  		// transitions) wait for the next flush point as everywhere else: recording them here ended
-@@ -1666,11 +1720,21 @@ BufferCache::UploadBatch::~UploadBatch() {
+@@ -1666,11 +1715,21 @@ BufferCache::UploadBatch::~UploadBatch() {
  	}
  }
  
@@ -2891,7 +2874,7 @@ index 13dabc7b..39009b4a 100644
  }
  
  void BufferCache::EraseHotShadows(uint64_t vaddr, uint64_t size) {
-@@ -1910,6 +1974,10 @@ private:
+@@ -1910,6 +1969,10 @@ private:
  } // namespace
  
  void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, bool retried_write) {
@@ -2902,7 +2885,7 @@ index 13dabc7b..39009b4a 100644
  	std::optional<ReadFaultDiagScope> diag;
  	if (ReadFaultDiag::Covers(vaddr, size) && !is_write && !GuestGpu::IsGpuThread()) {
  		diag.emplace(vaddr, m_scheduler.GetMasterSemaphore());
-@@ -2042,7 +2110,9 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, bool
+@@ -2042,7 +2105,9 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, bool
  	// (KYTY_READBACK_SIDE_GPU_THREAD, default on) and wait for the copy themselves: it waits only
  	// for the producing recording, not for the current one, and the current recording is neither
  	// split nor submitted.
@@ -2913,7 +2896,7 @@ index 13dabc7b..39009b4a 100644
  	const bool side_write = is_write && retried_write && !gpu_thread && m_side != nullptr &&
  	                        g_readback_side_writes.On();
  	const bool side_path  = m_side != nullptr && (!is_write || side_write) &&
-@@ -2081,13 +2151,18 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, bool
+@@ -2081,13 +2146,18 @@ void BufferCache::ReadMemory(uint64_t vaddr, uint64_t size, bool is_write, bool
  	}
  	if (!side_path) {
  		diag_path("drain-nonside");
@@ -2934,7 +2917,7 @@ index 13dabc7b..39009b4a 100644
  		record(std::nullopt);
  		return;
  	}
-@@ -2830,8 +2905,8 @@ void BufferCache::IssueEagerReadbacks() {
+@@ -2830,8 +2900,8 @@ void BufferCache::IssueEagerReadbacks() {
  	// packets, never from inside another cache operation: a Submit can also happen inside one
  	// (e.g. a staging-ring wrap during a written upload, with tracker locks held), where issuing
  	// would re-enter the tracker. Submissions without this call simply carry no eager copies.
@@ -2945,7 +2928,7 @@ index 13dabc7b..39009b4a 100644
  		return;
  	}
  	// This submission is the early flush a recorded writer may have asked for.
-@@ -2997,6 +3072,25 @@ bool BufferCache::TakeEagerFlushRequest(bool in_rendering) {
+@@ -2997,6 +3067,25 @@ bool BufferCache::TakeEagerFlushRequest(bool in_rendering) {
  	return true;
  }
  
@@ -2971,7 +2954,7 @@ index 13dabc7b..39009b4a 100644
  BufferId BufferCache::FindBuffer(uint64_t vaddr, uint64_t size) {
  	if (vaddr == 0) {
  		return NULL_BUFFER_ID;
-@@ -3686,14 +3780,100 @@ bool BufferCache::VerifyRelaxedSnapshot(uint64_t vaddr, uint64_t size,
+@@ -3686,14 +3775,100 @@ bool BufferCache::VerifyRelaxedSnapshot(uint64_t vaddr, uint64_t size,
  
  std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t size,
                                                         bool is_written, bool is_texel_buffer,
@@ -3074,7 +3057,7 @@ index 13dabc7b..39009b4a 100644
  	}
  	if (is_written && !is_texel_buffer && m_written_epoch != nullptr && GuestGpu::IsGpuThread()) {
  		return ObtainWrittenEpoch(vaddr, size, {}, false, id);
-@@ -3909,10 +4089,11 @@ void BufferCache::PrintWrittenEpochSummary() {
+@@ -3909,10 +4084,11 @@ void BufferCache::PrintWrittenEpochSummary() {
  	totals.printed_ns = now;
  }
  
@@ -3090,7 +3073,7 @@ index 13dabc7b..39009b4a 100644
  	const auto* slot =
  	    &m_binding_memo[static_cast<size_t>(BindingMemoHash(vaddr, size) >> m_binding_memo_shift)];
  #if defined(__clang__) || defined(__GNUC__)
-@@ -3922,6 +4103,17 @@ void BufferCache::PrefetchReadBinding(uint64_t vaddr, uint64_t size, bool at_fin
+@@ -3922,6 +4098,17 @@ void BufferCache::PrefetchReadBinding(uint64_t vaddr, uint64_t size, bool at_fin
  #endif
  }
  
@@ -3108,7 +3091,7 @@ index 13dabc7b..39009b4a 100644
  // KYTY_BINDING_MEMO_STATS=1 (diagnostic, default off): ObtainReadBinding outcomes, one console line
  // every 10 s (GPU thread only).
  namespace {
-@@ -3972,13 +4164,13 @@ void PrintBindingMemoStats() {
+@@ -3972,13 +4159,13 @@ void PrintBindingMemoStats() {
  
  // KYTY_CP_COMMIT_STATS=steps: the memo lookup's time by outcome (diagnostic only).
  std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBinding(uint64_t vaddr, uint64_t size,
@@ -3125,7 +3108,7 @@ index 13dabc7b..39009b4a 100644
  	const bool hit    = m_last_read_hit;
  	CommitStats::AddSub(hit ? CommitStats::Sub::ReadHit : CommitStats::Sub::ReadMiss,
  	                    CommitStats::Now() - start);
-@@ -3987,7 +4179,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBinding(uint64_t vaddr, uint
+@@ -3987,7 +4174,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBinding(uint64_t vaddr, uint
  }
  
  std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr, uint64_t size,
@@ -3134,7 +3117,7 @@ index 13dabc7b..39009b4a 100644
  	// KYTY_BINDING_EPOCH_MEMO (bufferCache.h).
  	// KYTY_CP_BINDING_MEMO_PREFETCH (default off, live): issue the read hint before the tracker
  	// query, so its region/serial loads can overlap the random memo-line fetch. This is a CPU cache
-@@ -4002,11 +4194,12 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
+@@ -4002,11 +4189,12 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
  			m_binding_hot_generation = generation;
  		}
  	}
@@ -3152,7 +3135,7 @@ index 13dabc7b..39009b4a 100644
  	if (!hot_key && g_binding_memo_prefetch.On()) {
  #if defined(__clang__) || defined(__GNUC__)
  		__builtin_prefetch(&memo, 0, 3);
-@@ -4068,7 +4261,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
+@@ -4068,7 +4256,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
  			// memo.signature (checked above), under which the locked query below once passed.
  			const bool fast = !stream && m_binding_memo_cross && memo.clean &&
  			                  m_written_epoch_mode != 0;
@@ -3161,7 +3144,7 @@ index 13dabc7b..39009b4a 100644
  				cross = true;
  				m_written_epoch_totals.read_fast++;
  			} else {
-@@ -4125,7 +4318,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
+@@ -4125,7 +4313,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
  				if (hot_key) {
  					m_binding_memo_totals.hot_hits++;
  				} else {
@@ -3170,7 +3153,7 @@ index 13dabc7b..39009b4a 100644
  				}
  			}
  			std::pair<Buffer*, uint64_t> hit {nullptr, memo.offset};
-@@ -4163,8 +4356,9 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
+@@ -4163,8 +4351,9 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
  			return hit;
  		}
  	}
@@ -3181,7 +3164,7 @@ index 13dabc7b..39009b4a 100644
  		return lean;
  	}
  	BufferId                     obtained {};
-@@ -4178,12 +4372,12 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
+@@ -4178,12 +4367,12 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainReadBindingMemo(uint64_t vaddr,
  	BufferLookupStats::SetOutcome(result.first == &m_stream_buffer ? LookupOutcome::MissStream
  	                                                               : LookupOutcome::MissCached);
  	const BufferLookupStats::PartScope record_scope(BufferLookupStats::Part::ReadRecord);
@@ -3196,7 +3179,7 @@ index 13dabc7b..39009b4a 100644
  	if (before == 0 || !m_relaxed_queries || IsBufferInvalid(id) ||
  	    !m_slot_buffers[id].IsInBounds(vaddr, size)) {
  		return false;
-@@ -4227,7 +4421,7 @@ bool BufferCache::TryLeanReadMiss(uint64_t vaddr, uint64_t size, uint64_t epoch,
+@@ -4227,7 +4416,7 @@ bool BufferCache::TryLeanReadMiss(uint64_t vaddr, uint64_t size, uint64_t epoch,
  			}
  		}
  		result = normal;
@@ -3205,7 +3188,7 @@ index 13dabc7b..39009b4a 100644
  		return true;
  	}
  	TouchBuffer(buffer);
-@@ -4242,7 +4436,7 @@ bool BufferCache::TryLeanReadMiss(uint64_t vaddr, uint64_t size, uint64_t epoch,
+@@ -4242,7 +4431,7 @@ bool BufferCache::TryLeanReadMiss(uint64_t vaddr, uint64_t size, uint64_t epoch,
  	entry.buffer    = &buffer;
  	entry.touched   = m_gc_tick;
  	entry.kind      = BindingMemoKind::Cached;
@@ -3214,7 +3197,7 @@ index 13dabc7b..39009b4a 100644
  	if (m_binding_hot_enabled) {
  		BindingHotMemoSlot(vaddr, size) = entry;
  	}
-@@ -4252,7 +4446,7 @@ bool BufferCache::TryLeanReadMiss(uint64_t vaddr, uint64_t size, uint64_t epoch,
+@@ -4252,7 +4441,7 @@ bool BufferCache::TryLeanReadMiss(uint64_t vaddr, uint64_t size, uint64_t epoch,
  }
  
  void BufferCache::RecordBinding(uint64_t vaddr, uint64_t size, uint64_t epoch, uint64_t before,
@@ -3223,7 +3206,7 @@ index 13dabc7b..39009b4a 100644
  	if (before == 0) {
  		return; // a tracker region did not exist yet (its creation made the range CPU-dirty)
  	}
-@@ -4293,7 +4487,7 @@ void BufferCache::RecordBinding(uint64_t vaddr, uint64_t size, uint64_t epoch, u
+@@ -4293,7 +4482,7 @@ void BufferCache::RecordBinding(uint64_t vaddr, uint64_t size, uint64_t epoch, u
  		entry.touched   = m_gc_tick;
  		entry.kind      = BindingMemoKind::Cached;
  	}
@@ -3232,7 +3215,7 @@ index 13dabc7b..39009b4a 100644
  	if (m_binding_hot_enabled) {
  		BindingHotMemoSlot(vaddr, size) = entry;
  	}
-@@ -4386,7 +4580,7 @@ void BufferCache::PruneDeferredCopies(const CommandRecorder& recorder) {
+@@ -4386,7 +4575,7 @@ void BufferCache::PruneDeferredCopies(const CommandRecorder& recorder) {
  bool BufferCache::TryDeferStreamCopy(uint8_t* mapped, uint64_t vaddr, uint64_t size) {
  	if (!StreamCopyDefer::Enabled() || m_range_memo_verify != 0 || m_binding_memo_verify != 0 ||
  	    !m_stream_buffer.IsCoherent() || !CpCommit::Enabled(CpCommit::Part::StreamRead) ||
@@ -3241,7 +3224,7 @@ index 13dabc7b..39009b4a 100644
  		return false;
  	}
  	const auto& command  = m_scheduler.Current();
-@@ -4418,7 +4612,7 @@ bool BufferCache::TryDeferStreamCopy(uint8_t* mapped, uint64_t vaddr, uint64_t s
+@@ -4418,7 +4607,7 @@ bool BufferCache::TryDeferStreamCopy(uint8_t* mapped, uint64_t vaddr, uint64_t s
  
  void StreamCopyDefer::NoteGpuOnlyWrite(uint64_t address, uint64_t size) {
  	if (auto* dma = g_write_drain_dma; dma != nullptr && size != 0 && UploadDmaWriteDrainEnabled() &&
@@ -3250,7 +3233,7 @@ index 13dabc7b..39009b4a 100644
  		(void)dma->DrainHostCopies(address, size, false);
  	}
  	NoteGuestWriteStream(address, size);
-@@ -4429,7 +4623,7 @@ void StreamCopyDefer::NoteGuestWrite(uint64_t address, uint64_t size) {
+@@ -4429,7 +4618,7 @@ void StreamCopyDefer::NoteGuestWrite(uint64_t address, uint64_t size) {
  	// then rewrite memory an earlier upload still has to read, so every queued host copy is made
  	// first.
  	if (auto* dma = g_write_drain_dma; dma != nullptr && size != 0 && UploadDmaWriteDrainEnabled() &&
@@ -3259,7 +3242,7 @@ index 13dabc7b..39009b4a 100644
  		(void)dma->DrainHostCopies(address, size, true);
  	}
  	NoteGuestWriteStream(address, size);
-@@ -4437,7 +4631,8 @@ void StreamCopyDefer::NoteGuestWrite(uint64_t address, uint64_t size) {
+@@ -4437,7 +4626,8 @@ void StreamCopyDefer::NoteGuestWrite(uint64_t address, uint64_t size) {
  
  void StreamCopyDefer::NoteGuestWriteStream(uint64_t address, uint64_t size) {
  	auto* cache = g_defer_cache;
@@ -3269,7 +3252,7 @@ index 13dabc7b..39009b4a 100644
  		return;
  	}
  	const auto end = address + size;
-@@ -5243,21 +5438,22 @@ void BufferCache::RetireUnusedBuffers(uint64_t frame, uint64_t min_age) {
+@@ -5243,21 +5433,22 @@ void BufferCache::RetireUnusedBuffers(uint64_t frame, uint64_t min_age) {
  		return;
  	}
  	const auto            limit_tick = std::prev(newer)->second;
@@ -3298,7 +3281,7 @@ index 13dabc7b..39009b4a 100644
  		if (IsBufferInvalid(id)) {
  			continue;
  		}
-@@ -5333,20 +5529,28 @@ void BufferCache::RunGarbageCollector() {
+@@ -5333,20 +5524,28 @@ void BufferCache::RunGarbageCollector() {
  	const uint64_t age        = std::min<uint64_t>(aggressive ? 80 : 160, tick);
  	const size_t   limit      = aggressive ? 64 : 32;
  
@@ -3330,7 +3313,7 @@ index 13dabc7b..39009b4a 100644
  		} else {
  			m_memory_tracker.UntrackMemory(buffer.CpuAddress(), buffer.Size());
  			DeleteBuffer(id);
-@@ -5354,7 +5558,7 @@ void BufferCache::RunGarbageCollector() {
+@@ -5354,7 +5553,7 @@ void BufferCache::RunGarbageCollector() {
  		}
  		return ++retire_count == limit;
  	});
@@ -3339,7 +3322,7 @@ index 13dabc7b..39009b4a 100644
  		return;
  	}
  
-@@ -5362,7 +5566,7 @@ void BufferCache::RunGarbageCollector() {
+@@ -5362,7 +5561,7 @@ void BufferCache::RunGarbageCollector() {
  	const auto completion_tick = m_scheduler.CurrentTick();
  	m_scheduler.Wait(completion_tick);
  	m_scheduler.WaitPriorityOperations(completion_tick);
@@ -3348,7 +3331,7 @@ index 13dabc7b..39009b4a 100644
  		auto& buffer = m_slot_buffers[id];
  		m_memory_tracker.UnmarkRegionAsGpuModified(buffer.CpuAddress(), buffer.Size());
  		if (m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size()) ||
-@@ -6133,6 +6337,9 @@ void BufferCache::SettleBdaWrittenRange(uint64_t vaddr, uint64_t size, uint64_t
+@@ -6133,6 +6332,9 @@ void BufferCache::SettleBdaWrittenRange(uint64_t vaddr, uint64_t size, uint64_t
  
  uint32_t BufferCache::ApplyBdaStoreLog(std::span<const FaultManager::BdaStore> stores,
                                         uint64_t shader_hash) {
@@ -3690,7 +3673,7 @@ index 689fcd79..62caba13 100644
  
  private:
 diff --git a/src/graphics/host_gpu/renderer/cache/textureCache.cpp b/src/graphics/host_gpu/renderer/cache/textureCache.cpp
-index aa95affc..bd36820c 100644
+index aa95affc..a282a6d5 100644
 --- a/src/graphics/host_gpu/renderer/cache/textureCache.cpp
 +++ b/src/graphics/host_gpu/renderer/cache/textureCache.cpp
 @@ -1,4 +1,5 @@
@@ -3908,10 +3891,13 @@ index aa95affc..bd36820c 100644
  	       !image.binding.is_bound && !image.binding.is_target && !image.usage.video_out &&
  	       frame - std::min(frame, image.frame_accessed_last) > min_age;
  }
-@@ -6597,10 +6618,43 @@ bool TextureCache::RunBudgetGarbageCollector(uint64_t frame) {
+@@ -6596,11 +6617,48 @@ bool TextureCache::RunBudgetGarbageCollector(uint64_t frame) {
+ 	const auto budget = m_graphics.GetTotalMemoryBudget();
  	m_budget_last     = budget;
  	const auto plan   = VramBudget::PlanImages(budget, m_total_used_memory, m_pressure_frames);
- 	if (!plan.retire) {
+-	if (!plan.retire) {
+-		return true;
++	if (!plan.retire || m_total_used_memory < budget) {
 +		// When VRAM has headroom again and host RAM is healthy, gradually migrate clean
 +		// system-memory fallback images back to device-local VRAM on next use.
 +		if (frame > 2 && !m_graphics.HostMemoryUnderPressure()) {
@@ -3935,12 +3921,14 @@ index aa95affc..bd36820c 100644
 +				}
 +			}
 +		}
- 		return true;
- 	}
--	const auto before  = m_idle_freed;
--	m_budget_freed_bytes += RetireUnusedImages(frame, plan.age_frames, 256, plan.bytes);
++		if (!plan.retire) {
++			return true;
++		}
++	}
 +	const auto   before = m_idle_freed;
-+	const size_t batch  = m_total_used_memory >= VramBudget::Critical(budget) ? 512u : 256u;
++	const size_t batch  = m_total_used_memory >= budget                        ? 1024u
++	                    : m_total_used_memory >= VramBudget::Critical(budget) ? 512u
++	                                                                          : 256u;
 +	uint64_t     freed  = RetireUnusedImages(frame, plan.age_frames, batch, plan.bytes);
 +	if (freed < plan.bytes) {
 +		// Reclaim old unbound GPU-modified targets from previous levels/menus before hitting OOM.
@@ -3949,12 +3937,14 @@ index aa95affc..bd36820c 100644
 +		if (stale_age != 0) {
 +			freed += RetireUnusedImages(frame, stale_age, batch, plan.bytes - freed, false, true);
 +		}
-+	}
+ 	}
+-	const auto before  = m_idle_freed;
+-	m_budget_freed_bytes += RetireUnusedImages(frame, plan.age_frames, 256, plan.bytes);
 +	m_budget_freed_bytes += freed;
  	m_budget_freed += m_idle_freed - before;
  	return true;
  }
-@@ -6633,8 +6687,45 @@ bool TextureCache::KeptIdlePool(const Image& image) const {
+@@ -6633,8 +6691,45 @@ bool TextureCache::KeptIdlePool(const Image& image) const {
  	return big_budget;
  }
  
@@ -4001,7 +3991,7 @@ index aa95affc..bd36820c 100644
  	if (frame <= min_age) {
  		return 0;
  	}
-@@ -6653,7 +6744,7 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
+@@ -6653,7 +6748,7 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
  	// LRU head) are passed over, not counted as deletions.
  	m_lru_cache.ForEachItemBelow(limit_tick, [&](ImageId id) {
  		const auto* image = m_slot_images.try_get(id);
@@ -4010,7 +4000,7 @@ index aa95affc..bd36820c 100644
  		    !(idle_pass && KeptIdlePool(*image))) {
  			candidates.push_back(id);
  		}
-@@ -6666,7 +6757,7 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
+@@ -6666,7 +6761,7 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
  		}
  		// Freeing a depth image frees its stencil associations: check again.
  		const auto* image = m_slot_images.try_get(id);
@@ -4019,7 +4009,7 @@ index aa95affc..bd36820c 100644
  			continue;
  		}
  		freed += image->AccountedSize();
-@@ -6691,11 +6782,17 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
+@@ -6691,11 +6786,17 @@ uint64_t TextureCache::RetireUnusedImages(uint64_t frame, uint64_t min_age, size
  void TextureCache::RunGarbageCollector() {
  	std::scoped_lock lock {m_lock};
  	RetireIdlePartialImages();
@@ -4040,7 +4030,7 @@ index aa95affc..bd36820c 100644
  	// Always (one entry per frame): KYTY_VRAM_GC_BUDGET is a live switch and needs recent frames.
  	NoteFrameTick(frame, tick);
  	if (m_idle_frames != 0 && frame >= m_idle_next_frame) {
-@@ -6703,14 +6800,14 @@ void TextureCache::RunGarbageCollector() {
+@@ -6703,14 +6804,14 @@ void TextureCache::RunGarbageCollector() {
  		(void)RetireUnusedImages(frame, m_idle_frames, 512, UINT64_MAX, true);
  	}
  	m_tiler.TrimScratchPool();
@@ -4057,7 +4047,7 @@ index aa95affc..bd36820c 100644
  		return;
  	}
  	if (m_pressure_gc_enabled) {
-@@ -6740,8 +6837,10 @@ void TextureCache::RunGarbageCollector() {
+@@ -6740,8 +6841,10 @@ void TextureCache::RunGarbageCollector() {
  		bool           aggressive = allow_aggressive && m_total_used_memory >= m_critical_gc_memory;
  		const uint64_t age       = std::min<uint64_t>(aggressive ? 160 : pressured ? 80 : 16, tick);
  		size_t         deletions = aggressive ? 40 : pressured ? 20 : 10;
@@ -4070,7 +4060,7 @@ index aa95affc..bd36820c 100644
  		// KYTY_IMAGE_GC_FILTER (default on; =0 counts every entry; chenxiao07/KytyPS5 45beec32a):
  		// the walk passes over the images the loop below keeps, without counting them against the
  		// budget. Those are never used again either, so they stay at the front of the LRU list:
-@@ -6764,10 +6863,11 @@ void TextureCache::RunGarbageCollector() {
+@@ -6764,10 +6867,11 @@ void TextureCache::RunGarbageCollector() {
  			if (m_gc_filter_candidates && kept(id)) {
  				return ++passed >= 4096; // bounded per pass
  			}
@@ -4134,7 +4124,7 @@ index 3ca9f640..30abdda8 100644
  	// passes over sampled-only one-level texture arrays of n MiB and more while the device budget
  	// is 12 GiB or more; pressure and budget collection still take them.
 diff --git a/src/graphics/host_gpu/renderer/cache/uploadDma.cpp b/src/graphics/host_gpu/renderer/cache/uploadDma.cpp
-index cbc17076..a99615c8 100644
+index cbc17076..aa42a9cc 100644
 --- a/src/graphics/host_gpu/renderer/cache/uploadDma.cpp
 +++ b/src/graphics/host_gpu/renderer/cache/uploadDma.cpp
 @@ -1,4 +1,5 @@
@@ -4151,19 +4141,7 @@ index cbc17076..a99615c8 100644
  #include "graphics/host_gpu/gpuBreadcrumbs.h"
  #include "graphics/host_gpu/graphicContext.h"
  #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
-@@ -94,7 +96,10 @@ std::unique_ptr<UploadDma> UploadDma::Create(GraphicContext& graphics, CommandSc
- 	if (!UploadDmaRequested() || graphics.transfer_queue == nullptr) {
- 		return nullptr;
- 	}
--	const auto ring_mib = std::max<uint64_t>(EnvU64("KYTY_UPLOAD_DMA_MB", 64), 1);
-+	const auto configured = std::max<uint64_t>(EnvU64("KYTY_UPLOAD_DMA_MB", 64), 1);
-+	const auto ring_mib   = scheduler.Context().IsStereoEyeContext()
-+	                            ? std::max<uint64_t>(configured / 2, 16)
-+	                            : configured;
- 	const auto min_kib  = EnvU64("KYTY_UPLOAD_DMA_MIN_KB", 64);
- 	LOGF("Upload DMA: on, device-local ring %" PRIu64 " MiB, uploads from %" PRIu64
- 	     " KiB, transfer family %u\n",
-@@ -484,7 +489,8 @@ void UploadDma::SubmitBatch(std::vector<Job>& jobs) {
+@@ -484,7 +486,8 @@ void UploadDma::SubmitBatch(std::vector<Job>& jobs) {
  	submit.pCommandBufferInfos      = &command_info;
  	submit.signalSemaphoreInfoCount = 1;
  	submit.pSignalSemaphoreInfos    = &signal;
@@ -4173,7 +4151,7 @@ index cbc17076..a99615c8 100644
  	HangWatchdog::Scope native(
  	    "vkQueueSubmit2-transfer",
  	    reinterpret_cast<uint64_t>(static_cast<VkQueue>(m_graphics.transfer_queue)), value,
-@@ -501,8 +507,11 @@ void UploadDma::SubmitBatch(std::vector<Job>& jobs) {
+@@ -501,8 +504,11 @@ void UploadDma::SubmitBatch(std::vector<Job>& jobs) {
  		    reinterpret_cast<uint64_t>(static_cast<VkCommandBuffer>(command)),
  		    std::span(&waited, submit.waitSemaphoreInfoCount), std::span(&signalled, 1));
  	}
@@ -4187,7 +4165,7 @@ index cbc17076..a99615c8 100644
  	// Graphics batches waiting for this value may reach their queue now (SubmitDependency).
  	m_submitted.store(value, std::memory_order_release);
  	m_submitted.notify_all();
-@@ -520,6 +529,7 @@ void UploadDma::HoldWorkerForTest(bool hold) {
+@@ -520,6 +526,7 @@ void UploadDma::HoldWorkerForTest(bool hold) {
  
  void UploadDma::Worker(std::stop_token stop) {
  	KYTY_PROFILER_THREAD("Upload DMA");
@@ -10630,7 +10608,7 @@ index 61898b37..d245ae4d 100644
  }
  
 diff --git a/src/graphics/host_gpu/vma.cpp b/src/graphics/host_gpu/vma.cpp
-index a1bd8541..e0415b5f 100644
+index a1bd8541..60e85ba4 100644
 --- a/src/graphics/host_gpu/vma.cpp
 +++ b/src/graphics/host_gpu/vma.cpp
 @@ -20,6 +20,7 @@
@@ -11093,7 +11071,7 @@ index a1bd8541..e0415b5f 100644
  	}
  	constexpr uint64_t system_reserve = 8ull * 1024 * 1024 * 1024;
  	const auto         available      = budget > usage ? budget - usage : uint64_t {0};
-@@ -805,35 +1054,101 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
+@@ -805,35 +1054,115 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
  		                                                 : Profiler::FrameEvent::NativeImagePoolMisses);
  	}
  	const bool pool_hit = image.image != nullptr;
@@ -11153,14 +11131,27 @@ index a1bd8541..e0415b5f 100644
 +			return allocate();
 +		};
 +		const auto     cap = BudgetCapBytes();
-+		(void)cap;
 +		vk::Result     result = vk::Result::eErrorUnknown;
++		bool           over_cap_spill = false;
 +		if (!critical_target && ImageSystemMemoryFallbackEnabled() && InVramImageCooldown(est_image_bytes)) {
-+			result = allocate_host_fallback();
++			over_cap_spill = true;
++			result         = allocate_host_fallback();
++		} else if (!critical_target && ImageSystemMemoryFallbackEnabled() && cap != 0 &&
++		           CanReportMemoryUsage() && GetDeviceMemoryUsage() + est_image_bytes > cap) {
++			ClearRetiredImages();
++			(void)RelieveMemoryPressure(std::max<uint64_t>(256ull * 1024 * 1024, est_image_bytes * 4));
++			if (GetDeviceMemoryUsage() + est_image_bytes > cap) {
++				// Spill only this allocation to host memory so WDDM VRAM stays below cap without
++				// trapping subsequent textures in a cooldown once GC frees headroom.
++				over_cap_spill = true;
++				result         = allocate_host_fallback();
++			} else {
++				result = allocate();
++			}
 +		} else {
 +			result = allocate();
 +		}
-+		if (memory_failure(result) && NativeImagePoolEnabled()) {
++		if (!over_cap_spill && memory_failure(result) && NativeImagePoolEnabled()) {
  			// Retained objects are optional. Release them before one allocation retry.
  			ClearRetiredImages();
  			result = allocate();
@@ -11172,7 +11163,7 @@ index a1bd8541..e0415b5f 100644
 -			alloc_info.requiredFlags  = 0;
 -			alloc_info.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 -			result                    = allocate();
-+		if (memory_failure(result)) {
++		if (!over_cap_spill && memory_failure(result)) {
 +			const uint64_t approx_bytes =
 +			    std::max<uint64_t>(256ull * 1024ull * 1024ull, est_image_bytes * 4);
 +			const uint64_t freed = RelieveMemoryPressure(approx_bytes);
@@ -11185,18 +11176,19 @@ index a1bd8541..e0415b5f 100644
 +				}
 +			}
 +		}
-+		if (memory_failure(result) && !critical_target && ImageSystemMemoryFallbackEnabled()) {
++		if (!over_cap_spill && memory_failure(result) && !critical_target &&
++		    ImageSystemMemoryFallbackEnabled()) {
 +			// Do not strip WITHIN_BUDGET_BIT to overcommit WDDM VRAM >100% for sampled textures;
 +			// spill cleanly to host system memory once the driver budget is genuinely full.
 +			RecordVramImageCooldown(est_image_bytes);
 +			result = allocate_host_fallback();
-+		} else if (memory_failure(result) &&
++		} else if (!over_cap_spill && memory_failure(result) &&
 +		           (alloc_info.flags & VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT) != 0) {
 +			// Keep render/depth/storage targets in device-local VRAM past budget when allowed.
 +			alloc_info.flags &= ~static_cast<VmaAllocationCreateFlags>(VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT);
 +			result = allocate();
 +		}
-+		if (memory_failure(result) && ImageSystemMemoryFallbackEnabled()) {
++		if (!over_cap_spill && memory_failure(result) && ImageSystemMemoryFallbackEnabled()) {
 +			// From chenxiao07/KytyPS5 86910c0d2: out of video memory, prefer host system memory
 +			// instead of failing image creation with ErrorOutOfDeviceMemory.
 +			if (!critical_target) {
@@ -11206,7 +11198,7 @@ index a1bd8541..e0415b5f 100644
  			static std::atomic<uint32_t> reported {0};
  			if (reported.fetch_add(1, std::memory_order_relaxed) < 8) {
  				std::fprintf(stderr, "Vulkan: video memory full, %s: %ux%ux%u format=%d layers=%u levels=%u "
-@@ -847,9 +1162,16 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
+@@ -847,9 +1176,16 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
  			}
  		}
  		if (result != vk::Result::eSuccess) {
@@ -11223,7 +11215,7 @@ index a1bd8541..e0415b5f 100644
  	}
  
  	if (HangTrace::Enabled()) {
-@@ -863,7 +1185,7 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
+@@ -863,7 +1199,7 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
  	if (VramStats::Enabled()) {
  		VmaAllocationInfo allocation_info {};
  		vmaGetAllocationInfo(allocator, image.allocation, &allocation_info);
@@ -11232,7 +11224,7 @@ index a1bd8541..e0415b5f 100644
  	}
  
  	image.format     = image_info.format;
-@@ -876,8 +1198,8 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
+@@ -876,8 +1212,8 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
  	image.flags      = image_info.flags;
  	image.state      = {.layout = image_info.initialLayout};
  	image.subresource_states.clear();
@@ -11243,7 +11235,7 @@ index a1bd8541..e0415b5f 100644
  
  	return true;
  }
-@@ -922,31 +1244,36 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
+@@ -922,31 +1258,36 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
  	if (VramStats::Enabled()) {
  		VmaAllocationInfo allocation_info {};
  		vmaGetAllocationInfo(allocator, image.allocation, &allocation_info);
@@ -11295,7 +11287,7 @@ index a1bd8541..e0415b5f 100644
  				m_retired_images.push_back({image.pool_create_info, image.image, image.allocation, bytes,
  				                            std::chrono::steady_clock::now()});
  				m_retired_image_bytes += bytes;
-@@ -957,7 +1284,7 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
+@@ -957,7 +1298,7 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
  		}
  	}
  	if (!retained) {
@@ -11305,13 +11297,20 @@ index a1bd8541..e0415b5f 100644
  	image.image      = nullptr;
  	image.allocation = nullptr;
 diff --git a/src/graphics/host_gpu/vramBudget.h b/src/graphics/host_gpu/vramBudget.h
-index 49752654..50eb3c65 100644
+index 49752654..c3feeacd 100644
 --- a/src/graphics/host_gpu/vramBudget.h
 +++ b/src/graphics/host_gpu/vramBudget.h
-@@ -63,6 +63,17 @@ struct ImagePlan {
- 	return {true, usage >= Critical(budget) ? std::max<uint64_t>(age / 4, 4) : age, usage - trigger};
- }
- 
+@@ -60,7 +60,24 @@ struct ImagePlan {
+ 		return {};
+ 	}
+ 	const auto age = age_frames != 0 ? age_frames : DefaultAgeFrames;
+-	return {true, usage >= Critical(budget) ? std::max<uint64_t>(age / 4, 4) : age, usage - trigger};
++	const auto effective_age = usage >= budget           ? std::max<uint64_t>(age / 8, 2)
++	                         : usage >= Critical(budget) ? std::max<uint64_t>(age / 4, 4)
++	                                                     : age;
++	return {true, effective_age, usage - trigger};
++}
++
 +// Minimum idle age (frames) before proactive budget GC retires unbound GPU-modified targets.
 +[[nodiscard]] constexpr uint64_t StaleTargetAgeFrames(uint64_t budget, uint64_t usage,
 +                                                      uint64_t age_frames) noexcept {
@@ -11319,13 +11318,14 @@ index 49752654..50eb3c65 100644
 +		return 0;
 +	}
 +	const auto age = age_frames != 0 ? age_frames : DefaultAgeFrames;
++	if (usage >= BufferCritical(budget)) {
++		return std::max<uint64_t>(age * 2, 60);
++	}
 +	return usage >= Critical(budget) ? std::max<uint64_t>(age * 4, 120)
 +	                                 : std::max<uint64_t>(age * 16, 480);
-+}
-+
- } // namespace Libs::Graphics::VramBudget
+ }
  
- #endif /* EMULATOR_SRC_GRAPHICS_HOST_GPU_VRAMBUDGET_H_ */
+ } // namespace Libs::Graphics::VramBudget
 diff --git a/src/graphics/host_gpu/vulkanCommon.cpp b/src/graphics/host_gpu/vulkanCommon.cpp
 index 35a26c3e..3bc6766d 100644
 --- a/src/graphics/host_gpu/vulkanCommon.cpp
@@ -15914,7 +15914,7 @@ index 9302f3e3..25171eb7 100644
  		return true;
  	}
 diff --git a/src/libs/controller.cpp b/src/libs/controller.cpp
-index ad393f7e..626d931d 100644
+index ad393f7e..28c19af7 100644
 --- a/src/libs/controller.cpp
 +++ b/src/libs/controller.cpp
 @@ -13,6 +13,7 @@
@@ -16367,9 +16367,7 @@ index ad393f7e..626d931d 100644
 +			b = (*color)[2];
 +		}
 +		active_id = m_active_id;
- 	}
--	if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(m_active_id));
--	    pad != nullptr) {
++	}
 +	if (active_id == HOST_INPUT_CONTROLLER_ID || active_id == -1) {
 +		return;
 +	}
@@ -16377,7 +16375,9 @@ index ad393f7e..626d931d 100644
 +	// up to 500ms waiting for an ACK inside SDL_LockJoysticks() on third-party BT pads).
 +	if (IsSwitchGamepad(active_id)) {
 +		return;
-+	}
+ 	}
+-	if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(m_active_id));
+-	    pad != nullptr) {
 +	SDL_LockJoysticks();
 +	if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(active_id));
 +	    SupportsRgbLed(pad)) {
@@ -16473,7 +16473,7 @@ index ad393f7e..626d931d 100644
  	if ((param.trigger_mask & 0x01u) != 0) {
  		effect.enable_bits |= 0x08;
  		if (!trigger_effect_to_dualsense(param.command[0], effect.left_trigger, scale)) {
-@@ -1063,15 +1265,19 @@ bool GameController::SendTriggerEffect(const PadTriggerEffectParam& param) {
+@@ -1063,15 +1265,25 @@ bool GameController::SendTriggerEffect(const PadTriggerEffectParam& param) {
  			return false;
  		}
  	}
@@ -16485,21 +16485,28 @@ index ad393f7e..626d931d 100644
  
 -	auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(m_active_id));
 -	if (pad != nullptr && SDL_GetGamepadType(pad) == SDL_GAMEPAD_TYPE_PS5) {
+-		(void)SDL_SendGamepadEffect(pad, &effect, sizeof(effect));
 +void GameController::DispatchTriggerEffect(int active_id, const DualSenseEffects& effect) {
 +	if (effect.enable_bits == 0 || active_id == HOST_INPUT_CONTROLLER_ID || active_id == -1) {
 +		return;
 +	}
++	bool sent = false;
 +	SDL_LockJoysticks();
 +	if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(active_id));
 +	    pad != nullptr && SDL_GetGamepadType(pad) == SDL_GAMEPAD_TYPE_PS5) {
- 		(void)SDL_SendGamepadEffect(pad, &effect, sizeof(effect));
++		sent = SDL_SendGamepadEffect(pad, &effect, sizeof(effect));
++	}
++	SDL_UnlockJoysticks();
++	if (sent) {
++		// Sending a trigger-only raw effect (enable_bits & 3 == 0) resets DualSense motor mode
++		// without changing SDL's cached rumble strengths; re-apply active rumble afterward.
++		DualSenseHaptics::ReapplyRumble(active_id);
  	}
 -	return true;
-+	SDL_UnlockJoysticks();
  }
  
  void GameController::GetConnectionInfo(bool* flag, int* count) {
-@@ -1248,7 +1454,9 @@ static void LogPad(int id) {
+@@ -1248,7 +1460,9 @@ static void LogPad(int id) {
  	             SDL_GetGamepadStringForType(SDL_GetGamepadType(pad)), SDL_GetGamepadVendor(pad),
  	             SDL_GetGamepadProduct(pad),
  	             SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false) ? "yes" : "no",
@@ -16510,7 +16517,7 @@ index ad393f7e..626d931d 100644
  	std::fflush(stderr);
  }
  
-@@ -1321,8 +1529,8 @@ void Connect(int id) {
+@@ -1321,8 +1535,8 @@ void Connect(int id) {
  	}
  	g_pad_players.emplace_back(id, -1);
  	RefreshPlayers();
@@ -16520,7 +16527,7 @@ index ad393f7e..626d931d 100644
  		FollowPad(id, true);
  	}
  }
-@@ -1386,6 +1594,13 @@ void ToggleGyroEmulation(int id) {
+@@ -1386,6 +1600,13 @@ void ToggleGyroEmulation(int id) {
  	}
  }
  
@@ -16534,7 +16541,7 @@ index ad393f7e..626d931d 100644
  void ResetInputState() {
  	for (const auto& player: g_players) {
  		if (player != nullptr) {
-@@ -1402,7 +1617,14 @@ bool IsPlayerConnected(int player) {
+@@ -1402,7 +1623,14 @@ bool IsPlayerConnected(int player) {
  	if (player < 0 || player >= Config::MAX_PLAYERS || g_players[player] == nullptr) {
  		return false;
  	}
@@ -16550,7 +16557,7 @@ index ad393f7e..626d931d 100644
  }
  
  bool GameController::PadOpenArgsAreValid(int user_id, int type, int index) const {
-@@ -1578,6 +1800,12 @@ int KYTY_SYSV_ABI PadResetOrientation(int handle) {
+@@ -1578,6 +1806,12 @@ int KYTY_SYSV_ABI PadResetOrientation(int handle) {
  	}
  
  	PlayerForHandle(handle)->ResetOrientation();
@@ -16563,7 +16570,7 @@ index ad393f7e..626d931d 100644
  	return OK;
  }
  
-@@ -1594,6 +1822,11 @@ int KYTY_SYSV_ABI PadGetControllerInformation(int handle, PadControllerInformati
+@@ -1594,6 +1828,11 @@ int KYTY_SYSV_ABI PadGetControllerInformation(int handle, PadControllerInformati
  	int  connected_count = 0;
  	bool connected       = false;
  	PlayerForHandle(handle)->GetConnectionInfo(&connected, &connected_count);
@@ -16575,7 +16582,7 @@ index ad393f7e..626d931d 100644
  
  	std::memset(info, 0, sizeof(*info));
  
-@@ -1642,6 +1875,30 @@ int KYTY_SYSV_ABI PadReadState(int handle, PadData* data) {
+@@ -1642,6 +1881,30 @@ int KYTY_SYSV_ABI PadReadState(int handle, PadData* data) {
  
  	pad_fill_data(data, state, connected, connected_count);
  
@@ -16606,7 +16613,7 @@ index ad393f7e..626d931d 100644
  	return OK;
  }
  
-@@ -1676,12 +1933,79 @@ int KYTY_SYSV_ABI PadRead(int handle, PadData* data, int num) {
+@@ -1676,12 +1939,79 @@ int KYTY_SYSV_ABI PadRead(int handle, PadData* data, int num) {
  		pad_fill_data(&data[i], states[i], connected, connected_count);
  	}
  
@@ -16687,7 +16694,7 @@ index ad393f7e..626d931d 100644
  
  	if (const auto error = PadCheckHandle(handle); error != OK) {
  		return error;
-@@ -1694,7 +2018,7 @@ int KYTY_SYSV_ABI PadSetVibration(int handle, const PadVibrationParam* param) {
+@@ -1694,7 +2024,7 @@ int KYTY_SYSV_ABI PadSetVibration(int handle, const PadVibrationParam* param) {
  	     "\t small_motor = %d\n",
  	     static_cast<int>(param->large_motor), static_cast<int>(param->small_motor));
  
@@ -16696,7 +16703,7 @@ index ad393f7e..626d931d 100644
  
  	return OK;
  }
-@@ -1711,7 +2035,6 @@ int KYTY_SYSV_ABI PadResetLightBar(int handle) {
+@@ -1711,7 +2041,6 @@ int KYTY_SYSV_ABI PadResetLightBar(int handle) {
  
  int KYTY_SYSV_ABI PadSetLightBar(int handle, const PadLightBarParam* param) {
  	PRINT_NAME();
@@ -16704,7 +16711,7 @@ index ad393f7e..626d931d 100644
  
  	if (const auto error = PadCheckHandle(handle); error != OK) {
  		return error;
-@@ -1727,7 +2050,6 @@ int KYTY_SYSV_ABI PadSetLightBar(int handle, const PadLightBarParam* param) {
+@@ -1727,7 +2056,6 @@ int KYTY_SYSV_ABI PadSetLightBar(int handle, const PadLightBarParam* param) {
  
  int KYTY_SYSV_ABI PadSetTriggerEffect(int handle, const PadTriggerEffectParam* param) {
  	PRINT_NAME();
@@ -16735,7 +16742,7 @@ index 1dd3379a..2177b96c 100644
  int KYTY_SYSV_ABI PadGetTriggerEffectState(int handle, PadTriggerEffectStateInformation* info);
  int KYTY_SYSV_ABI PadResetLightBar(int handle);
 diff --git a/src/libs/dualSenseHaptics.cpp b/src/libs/dualSenseHaptics.cpp
-index 21d01299..a2e6a36a 100644
+index 21d01299..44e60bbb 100644
 --- a/src/libs/dualSenseHaptics.cpp
 +++ b/src/libs/dualSenseHaptics.cpp
 @@ -23,6 +23,9 @@ struct Stream {
@@ -16748,35 +16755,275 @@ index 21d01299..a2e6a36a 100644
  	std::vector<float>          buffer;
  };
  
-@@ -396,12 +399,23 @@ uint64_t Queue(Stream* stream, int controller, const void* data, uint32_t frames
- 		const auto to_motor = [](float v) {
- 			return static_cast<uint16_t>(std::clamp(v * 2.0f, 0.0f, 1.0f) * 65535.0f);
- 		};
+@@ -35,6 +38,8 @@ int                g_controller      = -1;
+ int                g_haptics_streams = 0;
+ uint8_t            g_large_motor = 0, g_small_motor = 0;
+ uint64_t           g_rumble_until = 0, g_haptics_until = 0;
++uint16_t           g_fallback_large = 0, g_fallback_small = 0;
++uint64_t           g_fallback_until = 0;
+ int                g_speaker_controller = -1;
+ std::map<int, int> g_speaker_streams;
+ 
+@@ -72,23 +77,39 @@ void ApplyRumble(bool force = false) { // Caller holds g_mutex; no calls into Au
+ 	SDL_LockJoysticks();
+ 	if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(g_controller));
+ 	    pad != nullptr) {
+-		const auto now   = SDL_GetTicks();
+-		const bool muted = g_haptics_until > now || g_rumble_until <= now;
+-		if (force && !muted) {
+-			// SDL caches motor strengths. Force a report after raw speaker routing changed the
+-			// controller's motor mode without changing that cache.
++		const auto     now             = SDL_GetTicks();
++		const bool     game_active     = g_rumble_until > now;
++		const bool     fallback_active = g_fallback_until > now;
++		const bool     muted           = g_haptics_until > now || (!game_active && !fallback_active);
++		const uint16_t large = muted ? 0
++		                             : static_cast<uint16_t>(std::max<uint32_t>(
++		                                   game_active ? g_large_motor * 0x101U : 0U,
++		                                   fallback_active ? g_fallback_large : 0U));
++		const uint16_t small = muted ? 0
++		                             : static_cast<uint16_t>(std::max<uint32_t>(
++		                                   game_active ? g_small_motor * 0x101U : 0U,
++		                                   fallback_active ? g_fallback_small : 0U));
++		uint32_t duration = 0;
++		if (game_active && g_rumble_until > now) {
++			duration = std::max(duration, static_cast<uint32_t>(g_rumble_until - now));
++		}
++		if (fallback_active && g_fallback_until > now) {
++			duration = std::max(duration, static_cast<uint32_t>(g_fallback_until - now));
++		}
++		if (force && !muted && (large != 0 || small != 0)) {
++			// SDL caches motor strengths. Force a report after raw HID effects (speaker routing or
++			// trigger updates) cleared the controller's motor mode without changing that cache.
+ 			(void)SDL_RumbleGamepad(pad, 0, 0, 0);
+ 		}
+-		(void)SDL_RumbleGamepad(
+-		    pad, muted ? 0 : g_large_motor * 0x101U, muted ? 0 : g_small_motor * 0x101U,
+-		    g_rumble_until > now ? static_cast<uint32_t>(g_rumble_until - now) : 0);
++		(void)SDL_RumbleGamepad(pad, large, small, duration);
+ 	}
+ 	SDL_UnlockJoysticks();
+ }
+ 
+ void SelectController(int controller) {
+ 	if (g_controller != controller) {
+-		g_haptics_until = g_rumble_until = 0;
++		g_haptics_until = g_rumble_until = g_fallback_until = 0;
++		g_fallback_large = g_fallback_small = 0;
+ 		ApplyRumble();
+ 		g_controller  = controller;
+ 		g_large_motor = g_small_motor = 0;
+@@ -344,6 +365,55 @@ uint64_t QueueUsbAudio(Stream* stream, uint32_t frames) {
+ 	return static_cast<uint64_t>(queued + bytes) * 1000000 / (stream->freq * FRAME_BYTES);
+ }
+ 
++uint64_t ApproximateRumble(Stream* stream, int controller, const void* data, uint32_t first_frame,
++                           uint32_t frames, uint32_t channels, bool is_float, const int* volume,
++                           float gain, const float* gains, bool is_ps5) {
++	float peak[2] = {0.0f, 0.0f};
++	for (uint32_t frame = 0; frame < frames; frame++) {
++		for (uint32_t ch = 0; ch < 2; ch++) {
++			const auto src_ch = channels == 1 ? 0 : ch;
++			const auto index  = (static_cast<size_t>(first_frame) + frame) * channels + src_ch;
++			float      value  = is_float ? static_cast<const float*>(data)[index]
++			                             : static_cast<const int16_t*>(data)[index] / 32768.0f;
++			value *= volume[src_ch] / 32768.0f * gain * (gains != nullptr ? gains[src_ch] : 1.0f);
++			if (std::isfinite(value)) {
++				peak[ch] = std::max(peak[ch], std::fabs(value));
++			}
++		}
++	}
++	const auto to_motor = [](float v) {
++		return static_cast<uint16_t>(std::clamp(v * 2.0f, 0.0f, 1.0f) * 65535.0f);
++	};
++	const uint16_t low        = to_motor(peak[0]);
++	const uint16_t high       = to_motor(peak[1]);
++	const uint64_t now        = SDL_GetTicks();
++	const bool     active     = low != 0 || high != 0;
++	const bool     was_active = stream->last_rumble_low != 0 || stream->last_rumble_high != 0;
++	const bool     changed    = low != stream->last_rumble_low || high != stream->last_rumble_high;
++	if ((active && (changed || now >= stream->next_rumble_ms)) || (!active && was_active)) {
++		if (is_ps5) {
++			Common::LockGuard lock(g_mutex);
++			SelectController(controller);
++			g_haptics_until  = 0;
++			g_fallback_large = low;
++			g_fallback_small = high;
++			g_fallback_until = active ? now + 100 : 0;
++			ApplyRumble();
++		} else {
++			SDL_LockJoysticks();
++			if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(controller));
++			    pad != nullptr) {
++				(void)SDL_RumbleGamepad(pad, low, high, 100);
++			}
++			SDL_UnlockJoysticks();
++		}
++		stream->last_rumble_low  = low;
++		stream->last_rumble_high = high;
++		stream->next_rumble_ms   = now + 16;
++	}
++	return static_cast<uint64_t>(frames) * 1000000 / stream->freq;
++}
++
+ } // namespace
+ 
+ Stream* Open(uint32_t freq, bool speaker) {
+@@ -382,27 +452,8 @@ uint64_t Queue(Stream* stream, int controller, const void* data, uint32_t frames
+ 		CloseDevice(stream);
+ 		stream->next_check = 0;
+ 		// Non-DualSense pads have no haptic audio path: approximate it with the rumble motors.
+-		float peak[2] = {0.0f, 0.0f};
+-		for (uint32_t frame = 0; frame < frames; frame++) {
+-			for (uint32_t ch = 0; ch < 2; ch++) {
+-				const auto src_ch = channels == 1 ? 0 : ch;
+-				const auto index  = (static_cast<size_t>(first_frame) + frame) * channels + src_ch;
+-				float      value  = is_float ? static_cast<const float*>(data)[index]
+-				                             : static_cast<const int16_t*>(data)[index] / 32768.0f;
+-				value *= volume[src_ch] / 32768.0f * gain * (gains != nullptr ? gains[src_ch] : 1.0f);
+-				peak[ch] = std::max(peak[ch], std::fabs(value));
+-			}
+-		}
+-		const auto to_motor = [](float v) {
+-			return static_cast<uint16_t>(std::clamp(v * 2.0f, 0.0f, 1.0f) * 65535.0f);
+-		};
 -		SDL_LockJoysticks();
 -		if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(controller));
 -		    pad != nullptr) {
 -			(void) SDL_RumbleGamepad(pad, to_motor(peak[0]), to_motor(peak[1]), 100);
-+		const uint16_t low  = to_motor(peak[0]);
-+		const uint16_t high = to_motor(peak[1]);
-+		const uint64_t now  = SDL_GetTicks();
-+		const bool     active      = low != 0 || high != 0;
-+		const bool     was_active  = stream->last_rumble_low != 0 || stream->last_rumble_high != 0;
-+		const bool     changed     = low != stream->last_rumble_low || high != stream->last_rumble_high;
-+		if ((active && (changed || now >= stream->next_rumble_ms)) || (!active && was_active)) {
+-		}
+-		SDL_UnlockJoysticks();
+-		return static_cast<uint64_t>(frames) * 1000000 / stream->freq;
++		return ApproximateRumble(stream, controller, data, first_frame, frames, channels, is_float,
++		                         volume, gain, gains, false);
+ 	}
+ 	const bool wireless = IsWireless(controller);
+ 	if (wireless && !WirelessFeatureEnabled(stream->speaker)) {
+@@ -413,10 +464,18 @@ uint64_t Queue(Stream* stream, int controller, const void* data, uint32_t frames
+ 		CloseDevice(stream);
+ 		stream->next_check = 0; // Look for the device as soon as a DualSense is active again.
+ 		ReportRoute(stream, Route::NoWiredPad, nullptr);
++		if (!stream->speaker) {
++			return ApproximateRumble(stream, controller, data, first_frame, frames, channels,
++			                         is_float, volume, gain, gains, true);
++		}
+ 		return 0;
+ 	}
+ 	RefreshDevice(stream, controller, wireless);
+ 	if (stream->sdl == nullptr && stream->bluetooth == nullptr) {
++		if (!stream->speaker) {
++			return ApproximateRumble(stream, controller, data, first_frame, frames, channels,
++			                         is_float, volume, gain, gains, true);
++		}
+ 		return 0;
+ 	}
+ 	if (stream->speaker) {
+@@ -465,11 +524,17 @@ uint64_t Queue(Stream* stream, int controller, const void* data, uint32_t frames
+ 	if (queued_us == 0) {
+ 		CloseDevice(stream);
+ 		stream->next_check = SDL_GetTicks() + 2000;
++		if (!stream->speaker) {
++			return ApproximateRumble(stream, controller, data, first_frame, frames, channels,
++			                         is_float, volume, gain, gains, true);
++		}
+ 		return 0;
+ 	}
+ 	if (audible && !stream->speaker) {
+ 		Common::LockGuard lock(g_mutex);
+ 		SelectController(controller);
++		g_fallback_until = 0;
++		g_fallback_large = g_fallback_small = 0;
+ 		const auto now      = SDL_GetTicks();
+ 		const bool starting = g_haptics_until <= now;
+ 		g_haptics_until =
+@@ -494,6 +559,19 @@ bool SetVibration(int controller, uint8_t large_motor, uint8_t small_motor, uint
+ 	return true;
+ }
+ 
++void ReapplyRumble(int controller) {
++	Common::LockGuard lock(g_mutex);
++	const auto        now = SDL_GetTicks();
++	if (controller <= 0 || controller != g_controller || g_haptics_until > now) {
++		return;
++	}
++	const bool active = (g_rumble_until > now && (g_large_motor != 0 || g_small_motor != 0)) ||
++	                    (g_fallback_until > now && (g_fallback_large != 0 || g_fallback_small != 0));
++	if (active) {
++		ApplyRumble(true);
++	}
++}
++
+ void Shutdown() {
+ 	DualSenseBluetooth::Shutdown();
+ 	Common::LockGuard lock(g_mutex);
+@@ -501,4 +579,53 @@ void Shutdown() {
+ 	SelectSpeaker(-1);
+ }
+ 
++uint64_t ApproximateRumble(Stream* stream, int controller, const void* data, uint32_t first_frame,
++                           uint32_t frames, uint32_t channels, bool is_float, const int* volume,
++                           float gain, const float* gains, bool is_ps5) {
++	float peak[2] = {0.0f, 0.0f};
++	for (uint32_t frame = 0; frame < frames; frame++) {
++		for (uint32_t ch = 0; ch < 2; ch++) {
++			const auto src_ch = channels == 1 ? 0 : ch;
++			const auto index  = (static_cast<size_t>(first_frame) + frame) * channels + src_ch;
++			float      value  = is_float ? static_cast<const float*>(data)[index]
++			                             : static_cast<const int16_t*>(data)[index] / 32768.0f;
++			value *= volume[src_ch] / 32768.0f * gain * (gains != nullptr ? gains[src_ch] : 1.0f);
++			if (std::isfinite(value)) {
++				peak[ch] = std::max(peak[ch], std::fabs(value));
++			}
++		}
++	}
++	const auto to_motor = [](float v) {
++		return static_cast<uint16_t>(std::clamp(v * 2.0f, 0.0f, 1.0f) * 65535.0f);
++	};
++	const uint16_t low        = to_motor(peak[0]);
++	const uint16_t high       = to_motor(peak[1]);
++	const uint64_t now        = SDL_GetTicks();
++	const bool     active     = low != 0 || high != 0;
++	const bool     was_active = stream->last_rumble_low != 0 || stream->last_rumble_high != 0;
++	const bool     changed    = low != stream->last_rumble_low || high != stream->last_rumble_high;
++	if ((active && (changed || now >= stream->next_rumble_ms)) || (!active && was_active)) {
++		if (is_ps5) {
++			Common::LockGuard lock(g_mutex);
++			SelectController(controller);
++			g_haptics_until  = 0;
++			g_fallback_large = low;
++			g_fallback_small = high;
++			g_fallback_until = active ? now + 100 : 0;
++			ApplyRumble();
++		} else {
 +			SDL_LockJoysticks();
 +			if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(controller));
 +			    pad != nullptr) {
-+				(void) SDL_RumbleGamepad(pad, low, high, 100);
++				(void)SDL_RumbleGamepad(pad, low, high, 100);
 +			}
 +			SDL_UnlockJoysticks();
-+			stream->last_rumble_low  = low;
-+			stream->last_rumble_high = high;
-+			stream->next_rumble_ms   = now + 16;
- 		}
--		SDL_UnlockJoysticks();
- 		return static_cast<uint64_t>(frames) * 1000000 / stream->freq;
- 	}
- 	const bool wireless = IsWireless(controller);
++		}
++		stream->last_rumble_low  = low;
++		stream->last_rumble_high = high;
++		stream->next_rumble_ms   = now + 16;
++	}
++	return static_cast<uint64_t>(frames) * 1000000 / stream->freq;
++}
++
+ } // namespace Libs::Controller::DualSenseHaptics
+diff --git a/src/libs/dualSenseHaptics.h b/src/libs/dualSenseHaptics.h
+index 05be7af2..5e172c71 100644
+--- a/src/libs/dualSenseHaptics.h
++++ b/src/libs/dualSenseHaptics.h
+@@ -22,6 +22,9 @@ uint64_t Queue(Stream* stream, int controller, const void* data, uint32_t frames
+ // Returns false for other gamepad types, which retain the normal rumble path.
+ bool SetVibration(int controller, uint8_t large_motor, uint8_t small_motor,
+                   uint32_t duration_ms = 0xffff);
++// Re-applies active rumble after a raw HID effect (such as adaptive trigger updates) clears
++// the controller's motor mode without invalidating SDL's rumble cache.
++void ReapplyRumble(int controller);
+ // Also restores the headphone routing.
+ void Shutdown();
+ 
 diff --git a/src/libs/vrGamepadBridge.h b/src/libs/vrGamepadBridge.h
 new file mode 100644
 index 00000000..9ffbfade
@@ -17361,6 +17608,81 @@ index 00000000..9ffbfade
 +} // namespace Libs::Controller::VrGamepad
 +
 +#endif // EMULATOR_SRC_LIBS_VRGAMEPADBRIDGE_H_
+diff --git a/tests/ControllerSettingsTests.cpp b/tests/ControllerSettingsTests.cpp
+index 773551c8..3c2d0f58 100644
+--- a/tests/ControllerSettingsTests.cpp
++++ b/tests/ControllerSettingsTests.cpp
+@@ -62,6 +62,12 @@ bool GamepadHasSensor(SDL_Gamepad*, SDL_SensorType) {
+ bool SetGamepadSensorEnabled(SDL_Gamepad*, SDL_SensorType, bool) {
+ 	return true;
+ }
++SDL_PropertiesID GetGamepadProperties(SDL_Gamepad*) {
++	return 1;
++}
++bool GetBooleanProperty(SDL_PropertiesID, const char*, bool) {
++	return true;
++}
+ void CloseGamepad(SDL_Gamepad* pad) {
+ 	closed_pads.push_back(static_cast<int>(reinterpret_cast<uintptr_t>(pad)));
+ }
+@@ -76,6 +82,8 @@ void Delay(Uint32) {}
+ #define SDL_SetGamepadLED           Fake::SetGamepadLED
+ #define SDL_GamepadHasSensor        Fake::GamepadHasSensor
+ #define SDL_SetGamepadSensorEnabled Fake::SetGamepadSensorEnabled
++#define SDL_GetGamepadProperties    Fake::GetGamepadProperties
++#define SDL_GetBooleanProperty      Fake::GetBooleanProperty
+ #define SDL_CloseGamepad            Fake::CloseGamepad
+ #define SDL_Delay                   Fake::Delay
+ #include "libs/controller.cpp"
+@@ -87,9 +95,17 @@ void Delay(Uint32) {}
+ #undef SDL_SetGamepadLED
+ #undef SDL_GamepadHasSensor
+ #undef SDL_SetGamepadSensorEnabled
++#undef SDL_GetGamepadProperties
++#undef SDL_GetBooleanProperty
+ #undef SDL_CloseGamepad
+ #undef SDL_Delay
+ 
++namespace Libs::Vr {
++VrControllerInput OpenXrGetController(int) { return {}; }
++VrFramePose       OpenXrGetFramePose() { return {}; }
++void              OpenXrSetControllerHaptics(float, float) {}
++} // namespace Libs::Vr
++
+ namespace Libs::Controller {
+ // No virtual headset in these tests (padVr.cpp is not linked here).
+ int PadVrPortHand(int) { return -1; }
+@@ -98,11 +114,18 @@ int PadVrCheckHandle(int) { return PAD_ERROR_INVALID_HANDLE; }
+ int PadVrClose(int) { return PAD_ERROR_INVALID_HANDLE; }
+ } // namespace Libs::Controller
+ 
++namespace {
++int                               reapply_rumble_controller = -1;
++} // namespace
++
+ namespace Libs::Controller::DualSenseHaptics {
+ bool SetVibration(int, uint8_t large_motor, uint8_t small_motor, uint32_t duration_ms) {
+ 	haptics.push_back({large_motor, small_motor, duration_ms});
+ 	return haptics_handles_rumble;
+ }
++void ReapplyRumble(int controller) {
++	reapply_rumble_controller = controller;
++}
+ void Shutdown() {}
+ } // namespace Libs::Controller::DualSenseHaptics
+ 
+@@ -615,9 +638,11 @@ void TestTriggerEffectState() {
+ 	states_at(255, 0);
+ 
+ 	// The intensity setting changes what the pad feels, not what the game reads.
++	reapply_rumble_controller = -1;
+ 	CycleSetting(Setting::TriggerEffectIntensity);
+ 	GetTriggerEffectState(state);
+ 	Check(state[0] == 7, "muting trigger effects changed the reported state");
++	Check(reapply_rumble_controller == 1, "trigger effect did not re-apply active rumble");
+ }
+ } // namespace
+ 
 diff --git a/tests/CpRecorderTests.cpp b/tests/CpRecorderTests.cpp
 index b23b0c73..42355f45 100644
 --- a/tests/CpRecorderTests.cpp
@@ -17523,6 +17845,57 @@ index 00000000..6572f2d3
 +	      "invalid nominal interval escaped validation");
 +	std::puts("FrameStepTests: elapsed-time integration, bounds, discontinuities and mode transitions passed");
 +}
+diff --git a/tests/PadHapticsTests.cpp b/tests/PadHapticsTests.cpp
+index dfa38180..47440e74 100644
+--- a/tests/PadHapticsTests.cpp
++++ b/tests/PadHapticsTests.cpp
+@@ -1308,6 +1308,39 @@ void TestAudioDefaultResumeFailure() {
+ 	      "default-output resume failure disabled the DualSense speaker");
+ 	ExpectPcm({0.5f, 0.5f, 0, 0, 0.5f, 0.5f, 0, 0});
+ }
++void TestPs5RumbleFallbackAndTriggerReapply() {
++	Fixture f;
++	devices = {{10, "DualSense Wireless Controller", 2}}; // No 4-ch endpoint -> rumble fallback.
++	auto port = Open();
++	Haptics::Queue(port.get(), 1, pcm.data(), 2, 2, true, unity.data());
++	Check(pad_rumble[1].large == 65535 && pad_rumble[1].small == 65535,
++	      "DualSense without 4-ch USB audio did not fall back to rumble");
++
++	// Raw trigger effect (enable_bits = 0x0c) zeroes motor state on controller without clearing
++	// SDL's cached strengths; ReapplyRumble must restore both game and fallback rumble.
++	const std::array<uint8_t, 32> trigger_effect {0x0c};
++	Fake::SendGamepadEffect(Fake::GetGamepadFromID(1), trigger_effect.data(),
++	                        static_cast<int>(trigger_effect.size()));
++	Check(pad_rumble[1].large == 0 && pad_rumble[1].small == 0,
++	      "test setup expected trigger effect to clear controller motors");
++	Haptics::ReapplyRumble(1);
++	Check(pad_rumble[1].large == 65535 && pad_rumble[1].small == 65535,
++	      "ReapplyRumble did not restore haptic fallback rumble after trigger effect");
++
++	// Standard SetVibration must also survive trigger updates.
++	Haptics::SetVibration(1, 120, 60, 5000);
++	Fake::SendGamepadEffect(Fake::GetGamepadFromID(1), trigger_effect.data(),
++	                        static_cast<int>(trigger_effect.size()));
++	Haptics::ReapplyRumble(1);
++	Check(pad_rumble[1].large == 65535 && pad_rumble[1].small == 65535,
++	      "merged game/fallback rumble was lost after trigger effect");
++	now += 200; // Fallback 100ms lease expires, game vibration remains active.
++	Fake::SendGamepadEffect(Fake::GetGamepadFromID(1), trigger_effect.data(),
++	                        static_cast<int>(trigger_effect.size()));
++	Haptics::ReapplyRumble(1);
++	Check(pad_rumble[1].large == 120 * 0x101 && pad_rumble[1].small == 60 * 0x101,
++	      "ReapplyRumble did not restore game rumble after trigger effect");
++}
+ } // namespace
+ 
+ int main() {
+@@ -1350,5 +1383,6 @@ int main() {
+ 	TestScaledRumbleDuration();
+ 	TestSwitchStopsOldRumble();
+ 	TestCloseRestoresRumble();
++	TestPs5RumbleFallbackAndTriggerReapply();
+ 	std::printf("PadHapticsTests: all cases passed\n");
+ }
 diff --git a/tests/ResourceTrackingTests.cpp b/tests/ResourceTrackingTests.cpp
 index d6f14b46..1d45cf08 100644
 --- a/tests/ResourceTrackingTests.cpp
@@ -18163,19 +18536,19 @@ index 00000000..3630e57e
 +	std::puts("System recenter timing, latched poses, tracking reset, and F9 reset passed");
 +}
 diff --git a/tests/VramBudgetTests.cpp b/tests/VramBudgetTests.cpp
-index ffa688c7..89ede885 100644
+index ffa688c7..0704427e 100644
 --- a/tests/VramBudgetTests.cpp
 +++ b/tests/VramBudgetTests.cpp
 @@ -50,6 +50,12 @@ void TestPlans() {
  	// KYTY_VRAM_PRESSURE_FRAMES as the age, and its floor of 4 frames.
  	Expect(PlanImages(small, 5800 * MiB, 60).age_frames == 60, "age from KYTY_VRAM_PRESSURE_FRAMES");
  	Expect(PlanImages(small, 6200 * MiB, 8).age_frames == 4, "a quarter, at least 4 frames");
-+	Expect(PlanImages(small, 6500 * MiB, 16).age_frames == 4, "stays >= 4 frames above budget to avoid head-turn thrash");
++	Expect(PlanImages(small, 6500 * MiB, 16).age_frames == 2, "at or above planning budget scales down to 2 frames");
 +	// Stale GPU-modified targets retire earlier when near critical budget.
 +	Expect(StaleTargetAgeFrames(medium, 5800 * MiB, 0) == 0, "no stale target retirement below trigger");
 +	Expect(StaleTargetAgeFrames(medium, 8 * GiB, 30) == 480, "16x pressure age above trigger");
 +	Expect(StaleTargetAgeFrames(medium, 9 * GiB + 256 * MiB, 8) == 120, "critical stale age floor");
-+	Expect(StaleTargetAgeFrames(medium, BufferCritical(medium), 16) == 120, "keeps safe 120-frame critical target age");
++	Expect(StaleTargetAgeFrames(medium, BufferCritical(medium), 16) == 60, "over-budget emergency stale age floor");
  	// No budget (the driver reports none): nothing.
  	Expect(!PlanImages(0, 5 * GiB, 0).retire, "no budget: no retirement");
  }
