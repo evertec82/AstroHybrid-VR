@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index cca6f074..d283b0b7 100644
+index cca6f074..e18b96ae 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -598,6 +598,7 @@ list(APPEND check_headers
@@ -10,11 +10,14 @@ index cca6f074..d283b0b7 100644
  	target_link_libraries(${target} ${kyty_emulator_link_libraries})
  	target_include_directories(${target} PRIVATE ${inc_headers})
  	if (WIN32)
-@@ -754,6 +755,18 @@ add_executable(game_patch_filter_tests EXCLUDE_FROM_ALL
+@@ -754,6 +755,24 @@ add_executable(game_patch_filter_tests EXCLUDE_FROM_ALL
  )
  target_include_directories(game_patch_filter_tests PRIVATE ${inc_headers})
  
 +add_executable(frame_step_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/FrameStepTests.cpp")
++add_executable(game_step_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/GameStepTests.cpp")
++target_include_directories(game_step_tests PRIVATE "${KYTY_SOURCE_DIR}")
++add_test(NAME game_step_filter COMMAND game_step_tests)
 +add_executable(stereo_staging_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/StereoStagingTests.cpp")
 +target_include_directories(stereo_staging_tests PRIVATE "${KYTY_SOURCE_DIR}")
 +add_test(NAME stereo_staging_selection COMMAND stereo_staging_tests)
@@ -24,12 +27,15 @@ index cca6f074..d283b0b7 100644
 +add_executable(vr_gamepad_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/VrGamepadTests.cpp")
 +target_include_directories(vr_gamepad_tests PRIVATE "${KYTY_SOURCE_DIR}")
 +add_test(NAME vr_gamepad_motion COMMAND vr_gamepad_tests)
++add_executable(pad_motion_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PadMotionTests.cpp")
++target_include_directories(pad_motion_tests PRIVATE "${KYTY_SOURCE_DIR}")
++add_test(NAME pad_motion_filter COMMAND pad_motion_tests)
 +target_include_directories(frame_step_tests PRIVATE ${inc_headers})
 +
  # u59-preset.json (common/u59Preset.h): parsing and lookup for the launcher, the emulator's startup
  # warnings, the shipped tools/u59-preset.json, and the code defaults that make it optional.
  add_executable(u59_preset_tests EXCLUDE_FROM_ALL
-@@ -1253,6 +1266,7 @@ if(BUILD_TESTING)
+@@ -1253,6 +1272,7 @@ if(BUILD_TESTING)
  	set_tests_properties(guest_probe_retire guest_probe_shared guest_probe_equals PROPERTIES TIMEOUT 60)
  	add_test(NAME lod_stats_report COMMAND $<TARGET_FILE:lod_stats_report_tests>)
  	add_test(NAME game_patch_filter COMMAND $<TARGET_FILE:game_patch_filter_tests>)
@@ -37,7 +43,7 @@ index cca6f074..d283b0b7 100644
  	add_test(NAME u59_preset COMMAND $<TARGET_FILE:u59_preset_tests>)
  	add_test(NAME shader_codegen
  	         COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --codegen-only)
-@@ -1429,6 +1443,8 @@ if(BUILD_TESTING)
+@@ -1429,6 +1449,8 @@ if(BUILD_TESTING)
  		ENVIRONMENT "KYTY_PRIORITY_WAIT_SPIN_US=500")
  	add_test(NAME stream_buffer_ring
  		COMMAND $<TARGET_FILE:shader_recompiler_compute_tests> --stream-buffer-only)
@@ -46,7 +52,7 @@ index cca6f074..d283b0b7 100644
  	# KYTY_OCCLUSION_BATCH: the batch reduction shader against the per-dump reduction, and the
  	# scheduler's pre-submit hook it flushes from.
  	add_test(NAME occlusion_batch
-@@ -2541,7 +2557,19 @@ if(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+@@ -2541,7 +2563,19 @@ if(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
  	endif()
  endif()
  
@@ -67,7 +73,7 @@ index cca6f074..d283b0b7 100644
  configure_macos_guest_address_space(kyty_emulator)
  
  option(KYTY_EMULATOR_IPO "Enable release interprocedural optimization for the emulator target" OFF)
-@@ -2590,9 +2618,15 @@ target_link_libraries(kyty_emulator ${CMAKE_DL_LIBS})
+@@ -2590,9 +2624,15 @@ target_link_libraries(kyty_emulator ${CMAKE_DL_LIBS})
  # folder (include/, lib/Windows_x86_64/nvsdk_ngx_d.lib) to build it in; empty: not built in.
  set(KYTY_NGX_SDK_DIR "" CACHE PATH "NVIDIA NGX SDK folder (DLSS); empty to build without it")
  if(KYTY_NGX_SDK_DIR)
@@ -86,7 +92,7 @@ index cca6f074..d283b0b7 100644
  endif()
  # AstroHybrid: DLSS Frame Generation through Streamline (renderer/frameGen.cpp), headers only;
  # sl.interposer.dll is loaded at run time. Empty: not built in.
-@@ -2614,7 +2648,7 @@ set(KYTY_EMULATOR_PDB_LINK_PATH "${CMAKE_CURRENT_BINARY_DIR}/kyty_emulator.pdb")
+@@ -2614,7 +2654,7 @@ set(KYTY_EMULATOR_PDB_LINK_PATH "${CMAKE_CURRENT_BINARY_DIR}/kyty_emulator.pdb")
  
  if(KYTY_CLANG_CL)
  	target_link_options(kyty_emulator PRIVATE
@@ -12143,6 +12149,82 @@ index 00000000..df9ad96f
 +};
 +
 +} // namespace Libs::Vr
+diff --git a/src/graphics/presentation/gameStep.h b/src/graphics/presentation/gameStep.h
+new file mode 100644
+index 00000000..92943dde
+--- /dev/null
++++ b/src/graphics/presentation/gameStep.h
+@@ -0,0 +1,70 @@
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace Libs::VideoOut {
++
++// Tracks measured present intervals in the frame-time domain so brief framerate dips adjust the
++// game's fixed step rapidly without breaking steady quantized VSync cadences (e.g. 60 FPS on 72 Hz).
++struct GameStepFilter {
++	static constexpr double kDefaultMinHz = 30.0;
++	static constexpr double kMaxHz        = 120.0;
++	static constexpr double kSteadyAlpha  = 0.08;
++	static constexpr double kDropAlpha    = 0.45;
++	static constexpr double kRecoverAlpha = 0.35;
++
++	double   dt_ema      = 0.0;
++	uint64_t last        = 0;
++	uint32_t slow_streak = 0;
++	uint32_t fast_streak = 0;
++
++	[[nodiscard]] double Update(uint64_t now, uint64_t frequency, uint32_t limit,
++	                            double scale = 1.0, double min_hz = kDefaultMinHz) noexcept {
++		if (frequency == 0 || scale <= 0.0) {
++			return 0.0;
++		}
++		min_hz = std::clamp(min_hz, 20.0, kMaxHz);
++		if (last != 0 && now > last) {
++			const double dt_raw =
++			    static_cast<double>(now - last) / static_cast<double>(frequency);
++			const double dt_s = std::clamp(dt_raw, 1.0 / kMaxHz, 1.0 / min_hz);
++			if (dt_ema == 0.0) {
++				dt_ema = dt_s;
++			} else {
++				const double slow_thresh = slow_streak >= 2 ? 1.05 : 1.20;
++				const double fast_thresh = fast_streak >= 2 ? 0.94 : 0.78;
++				double       alpha       = kSteadyAlpha;
++				if (dt_s > dt_ema * slow_thresh) {
++					++slow_streak;
++					fast_streak = 0;
++					if (slow_streak >= 2) {
++						alpha = kDropAlpha;
++					}
++				} else if (dt_s < dt_ema * fast_thresh) {
++					++fast_streak;
++					slow_streak = 0;
++					if (fast_streak >= 2) {
++						alpha = kRecoverAlpha;
++					}
++				} else {
++					slow_streak = 0;
++					fast_streak = 0;
++				}
++				dt_ema += (dt_s - dt_ema) * alpha;
++			}
++		}
++		last = now;
++		if (dt_ema <= 0.0) {
++			return 0.0;
++		}
++		double rate = 1.0 / dt_ema;
++		if (limit != 0 && std::abs(rate - limit) <= limit * 0.06) {
++			rate = static_cast<double>(limit);
++		}
++		return std::clamp(rate, min_hz, kMaxHz) / scale;
++	}
++};
++
++} // namespace Libs::VideoOut
 diff --git a/src/graphics/presentation/openxrHeadset.cpp b/src/graphics/presentation/openxrHeadset.cpp
 index bbfb9446..ae7afc55 100644
 --- a/src/graphics/presentation/openxrHeadset.cpp
@@ -14071,18 +14153,19 @@ index 807ca52b..4f167529 100644
  }
  
 diff --git a/src/graphics/presentation/videoOut.cpp b/src/graphics/presentation/videoOut.cpp
-index 3f17232a..2da039c8 100644
+index 3f17232a..80ec77bd 100644
 --- a/src/graphics/presentation/videoOut.cpp
 +++ b/src/graphics/presentation/videoOut.cpp
-@@ -30,6 +30,7 @@
+@@ -30,6 +30,8 @@
  #include "graphics/host_gpu/renderer/image/imageInfo.h"
  #include "graphics/host_gpu/renderer/render.h"
  #include "graphics/host_gpu/renderer/renderContext.h"
++#include "graphics/presentation/gameStep.h"
 +#include "graphics/presentation/openxrHeadset.h"
  #include "graphics/presentation/performanceOverlay.h"
  #include "graphics/presentation/presenter.h"
  #include "graphics/presentation/window/lowLatency.h"
-@@ -884,6 +885,12 @@ static Live::Switch g_present_abs_vblank("KYTY_PRESENT_ABS_VBLANK", Live::ParseD
+@@ -884,6 +886,12 @@ static Live::Switch g_present_abs_vblank("KYTY_PRESENT_ABS_VBLANK", Live::ParseD
  // (each due time is the previous due time plus the interval) instead of restarting the interval at
  // every present, which let timer overshoots accumulate (30 FPS limit measured 29.76 FPS, uneven gaps).
  static Live::Switch g_frame_limit_pacing("ASTROHYBRID_FPS_PACING", Live::ParseDefaultOn);
@@ -14095,8 +14178,25 @@ index 3f17232a..2da039c8 100644
  
  namespace {
  
-@@ -934,6 +941,8 @@ struct GameStep {
- 	uint64_t  last  = 0;
+@@ -924,28 +932,39 @@ std::atomic<uint32_t>& FrameLimitChoice() {
+ }
+ 
+ struct GameStep {
+-	double*   fps   = nullptr;
+-	float*    dt    = nullptr;
+-	uint64_t* us    = nullptr;
+-	bool      ready = false;
+-	bool      dead  = false;
+-	double    ema   = 0.0;
+-	double    scale = 1.0;
+-	uint64_t  last  = 0;
++	double*        fps   = nullptr;
++	float*         dt    = nullptr;
++	uint64_t*      us    = nullptr;
++	bool           ready = false;
++	bool           dead  = false;
++	double         scale = 1.0;
++	GameStepFilter filter;
  };
  
 +std::atomic<bool> g_fixed_physics_step {false};
@@ -14104,30 +14204,60 @@ index 3f17232a..2da039c8 100644
  // ASTROHYBRID_GAME_SPEED=1 (default off): Astro Bot advances a fixed 1/FrameRate per frame from one
  // global (eboot 0x8ff0040: f64 frame rate, f32 1/rate, u64 microseconds per frame; image +0x400000),
  // so below 60 FPS the game runs in slow motion (30 FPS = half speed). With the switch on, every
-@@ -985,11 +994,21 @@ void UpdateGameStep(GameStep& step, uint64_t now, uint64_t frequency, uint32_t l
- 	if (step.ema == 0.0) {
+ // present writes the measured frame rate there; ASTROHYBRID_GAME_SPEED_PERCENT (25..150, default 100)
+ // scales the result (90 = 10% slower). Every
+ // present writes the measured frame rate there (the limit itself when the cadence holds it), clamped
+-// to 20..120. ASTROHYBRID_GAME_STEP_ADDR overrides the address; the block is checked first.
++// to 30..120 (or ASTROHYBRID_GAME_SPEED_MIN_FPS in 20..60). ASTROHYBRID_GAME_STEP_ADDR overrides the
++// address; the block is checked first.
+ void UpdateGameStep(GameStep& step, uint64_t now, uint64_t frequency, uint32_t limit) {
+ 	static const bool enabled = [] {
+ 		const char* value = std::getenv("ASTROHYBRID_GAME_SPEED");
+ 		return value != nullptr && std::strcmp(value, "1") == 0;
+ 	}();
++	static const double min_hz = [] {
++		if (const char* value = std::getenv("ASTROHYBRID_GAME_SPEED_MIN_FPS"); value != nullptr) {
++			const double parsed = std::strtod(value, nullptr);
++			if (std::isfinite(parsed)) {
++				return std::clamp(parsed, 20.0, 60.0);
++			}
++		}
++		return GameStepFilter::kDefaultMinHz;
++	}();
+ 	if (!enabled || step.dead) {
  		return;
  	}
+@@ -977,20 +996,17 @@ void UpdateGameStep(GameStep& step, uint64_t now, uint64_t frequency, uint32_t l
+ 		std::printf("Game speed: frame-rate block at 0x%llx (game rate %g), real-time step on\n",
+ 		       static_cast<unsigned long long>(addr), *fps);
+ 	}
+-	if (step.last != 0 && now > step.last) {
+-		const double rate = static_cast<double>(frequency) / static_cast<double>(now - step.last);
+-		step.ema          = step.ema == 0.0 ? rate : step.ema + (rate - step.ema) * 0.03;
+-	}
+-	step.last = now;
+-	if (step.ema == 0.0) {
 +	if (g_fixed_physics_step.load(std::memory_order_relaxed)) {
++		(void)step.filter.Update(now, frequency, limit, step.scale, min_hz);
 +		if (std::abs(*step.fps - 60.0) >= 0.01) {
 +			*step.fps = 60.0;
 +			*step.dt  = 1.0f / 60.0f;
 +			*step.us  = 16666u;
 +		}
-+		return;
-+	}
- 	double rate = step.ema;
- 	if (limit != 0 && std::abs(rate - limit) <= limit * 0.06) {
- 		rate = limit;
- 	}
--	rate = std::clamp(rate, 20.0, 120.0) / step.scale;
-+	// Cap max physics/gameplay dt at 1/30 s (min rate 30 Hz) so heavy laptop/FG drops to 20-28 FPS
-+	// do not break spawners, disappearing bridges/scarecrows (#188, #227), or collision triggers.
-+	rate = std::clamp(rate, 30.0, 120.0) / step.scale;
- 	if (std::abs(rate - *step.fps) < 0.75) {
  		return;
  	}
-@@ -1018,6 +1037,12 @@ bool CycleFrameLimit() {
+-	double rate = step.ema;
+-	if (limit != 0 && std::abs(rate - limit) <= limit * 0.06) {
+-		rate = limit;
+-	}
+-	rate = std::clamp(rate, 20.0, 120.0) / step.scale;
+-	if (std::abs(rate - *step.fps) < 0.75) {
++	const double rate = step.filter.Update(now, frequency, limit, step.scale, min_hz);
++	if (rate <= 0.0 || std::abs(rate - *step.fps) < 0.5) {
+ 		return;
+ 	}
+ 	*step.fps = rate;
+@@ -1018,6 +1034,12 @@ bool CycleFrameLimit() {
  	return true;
  }
  
@@ -14140,7 +14270,7 @@ index 3f17232a..2da039c8 100644
  void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
  	// A 120 Hz timer loop that blocks between vblanks; it presents and fires the flip events the
  	// guest waits for. Its only spin is the last <= 50 us of a vblank wait (SleepMicro).
-@@ -1045,16 +1070,37 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
+@@ -1045,16 +1067,37 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
  	uint32_t abs_refresh = 0;
  	uint32_t previous_limit = FRAME_LIMIT_DISABLED;
  	uint64_t next_flip = 0;
@@ -14180,7 +14310,7 @@ index 3f17232a..2da039c8 100644
  		const auto now = Common::Timer::QueryPerformanceCounter();
  		if (now < next_flip || !m_flip_queue.Flip(0)) {
  			return false;
-@@ -1083,8 +1129,26 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
+@@ -1083,8 +1126,26 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
  		                                        ? g_custom_frame_limit.load(std::memory_order_relaxed)
  		                                        : FRAME_LIMITS[choice])
  		                                 : 0u;
@@ -14208,7 +14338,7 @@ index 3f17232a..2da039c8 100644
  		bool       behind      = false; // a vblank deadline was missed: may present a blank frame
  		uint64_t   frame_begin = 0;
  		uint64_t   period      = 1;
-@@ -1116,7 +1180,10 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
+@@ -1116,7 +1177,10 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
  				// Present each ready flip as it arrives; the guest's vblank events keep their clock.
  				while (!token.stop_requested() &&
  				       Common::Timer::QueryPerformanceCounter() < deadline) {
@@ -14220,7 +14350,7 @@ index 3f17232a..2da039c8 100644
  						continue;
  					}
  					const auto current = Common::Timer::QueryPerformanceCounter();
-@@ -1176,7 +1243,10 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
+@@ -1176,7 +1240,10 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
  		}
  
  		VblankBegin();
@@ -14232,7 +14362,7 @@ index 3f17232a..2da039c8 100644
  		if (!presented && m_presenter.NeedsSystemOverlayRefresh()) {
  			if (m_presenter.PresentLastFrame()) {
  				presented = true;
-@@ -1680,8 +1750,7 @@ bool FlipQueue::Flip(uint32_t micros) {
+@@ -1680,8 +1747,7 @@ bool FlipQueue::Flip(uint32_t micros) {
  		Graphics::EopTimestamps::OnGuestFlip();
  		Profiler::PublishFrameWork();
  		HangTrace::RecordFlip();
@@ -15726,7 +15856,7 @@ index b098dee8..cddcbfef 100644
 +
  } // namespace Libs::Graphics::ShaderRecompiler::IR
 diff --git a/src/hybrid/kytyGpuBridge.cpp b/src/hybrid/kytyGpuBridge.cpp
-index b8628fcd..7cdc3531 100644
+index b8628fcd..39d88af7 100644
 --- a/src/hybrid/kytyGpuBridge.cpp
 +++ b/src/hybrid/kytyGpuBridge.cpp
 @@ -242,9 +242,11 @@ void ApplyPadOutput(int handle, uint32_t& seen, KytyGpuPadOutput& applied) {
@@ -15744,7 +15874,118 @@ index b8628fcd..7cdc3531 100644
  	}
  	if (out.light_bar_valid != applied.light_bar_valid ||
  	    std::memcmp(out.light_bar, applied.light_bar, sizeof(out.light_bar)) != 0) {
-@@ -563,6 +565,10 @@ bool BridgeGuestAccessFault(const Common::HostException::ExceptionInfo& info) {
+@@ -272,6 +274,29 @@ void ApplyPadOutput(int handle, uint32_t& seen, KytyGpuPadOutput& applied) {
+ 	applied      = out;
+ }
+ 
++static bool SamePadState(const KytyGpuPadState& a, const KytyGpuPadState& b) {
++	if (a.buttons != b.buttons || a.l2 != b.l2 || a.r2 != b.r2 || a.connected != b.connected ||
++	    std::memcmp(a.sticks, b.sticks, sizeof(a.sticks)) != 0) {
++		return false;
++	}
++	for (int i = 0; i < 2; ++i) {
++		if (a.touch[i].active != b.touch[i].active || a.touch[i].x != b.touch[i].x ||
++		    a.touch[i].y != b.touch[i].y || a.touch[i].id != b.touch[i].id) {
++			return false;
++		}
++	}
++	return true;
++}
++
++static bool SamePadMotion(const KytyGpuPadMotion& a, const KytyGpuPadMotion& b) {
++	for (int i = 0; i < 3; ++i) {
++		if (a.acceleration[i] != b.acceleration[i] || a.angular_velocity[i] != b.angular_velocity[i]) {
++			return false;
++		}
++	}
++	return true;
++}
++
+ void Relay() {
+ 	namespace Controller = Libs::Controller;
+ 	if (Controller::PadInit() != 0) {
+@@ -298,15 +323,25 @@ void Relay() {
+ 	// tilt as an orientation and accelerometer only, with angular velocity at rest; the host's pad
+ 	// library turns angular velocity into orientation, so the rate is derived here from the change
+ 	// of orientation between two reads whenever the pad reports none.
+-	float prev_q[4]  = {0.0f, 0.0f, 0.0f, 1.0f};
+-	auto  prev_time  = std::chrono::steady_clock::now();
+-	bool  prev_valid = false;
++	float            prev_q[4]      = {0.0f, 0.0f, 0.0f, 1.0f};
++	auto             prev_time      = std::chrono::steady_clock::now();
++	bool             prev_valid     = false;
++	auto             last_push_time = prev_time;
++	bool             has_pushed     = false;
++	KytyGpuPadState  prev_pushed_state {};
++	KytyGpuPadMotion prev_pushed_motion {};
+ 	Log(0, "input relay: motion sensors %s", motion ? "-> host" : "not relayed");
+ 	uint32_t         output_seen = 0;
+ 	KytyGpuPadOutput output_applied {};
+ 	while (!g_relay_stop.load(std::memory_order_acquire)) {
++		const auto          now            = std::chrono::steady_clock::now();
++		const float         relay_dt       = has_pushed
++		                                         ? std::clamp(std::chrono::duration<float>(now - last_push_time).count(),
++		                                                      0.001f, 0.1f)
++		                                         : 0.004f;
+ 		Controller::PadData data {};
+-		if (Controller::PadReadState(handle, &data) == 0) {
++		bool                uses_real_gyro = false;
++		if (Controller::ReadRelayState(handle, relay_dt, &data, &uses_real_gyro) == 0) {
+ 			KytyGpuPadState state {};
+ 			state.buttons   = data.buttons;
+ 			state.sticks[0] = data.left_stick_x;
+@@ -322,9 +357,9 @@ void Relay() {
+ 				state.touch[i].y      = data.touch_data.touch[i].y;
+ 				state.touch[i].id     = data.touch_data.touch[i].id;
+ 			}
++			KytyGpuPadMotion sensors {};
+ 			if (motion) {
+-				constexpr float  gravity = 9.80665f;
+-				KytyGpuPadMotion sensors {};
++				constexpr float gravity     = 9.80665f;
+ 				sensors.acceleration[0]     = data.acceleration_x * gravity;
+ 				sensors.acceleration[1]     = data.acceleration_y * gravity;
+ 				sensors.acceleration[2]     = data.acceleration_z * gravity;
+@@ -332,9 +367,8 @@ void Relay() {
+ 				sensors.angular_velocity[1] = data.angular_velocity_y;
+ 				sensors.angular_velocity[2] = data.angular_velocity_z;
+ 				const float q[4] = {data.orientation_x, data.orientation_y, data.orientation_z, data.orientation_w};
+-				const auto  now  = std::chrono::steady_clock::now();
+-				if (prev_valid && sensors.angular_velocity[0] == 0.0f && sensors.angular_velocity[1] == 0.0f &&
+-				    sensors.angular_velocity[2] == 0.0f) {
++				if (!uses_real_gyro && prev_valid && sensors.angular_velocity[0] == 0.0f &&
++				    sensors.angular_velocity[1] == 0.0f && sensors.angular_velocity[2] == 0.0f) {
+ 					const float dt = std::chrono::duration<float>(now - prev_time).count();
+ 					// Body-frame rate from conj(prev) * q.
+ 					const float w = prev_q[3] * q[3] + prev_q[0] * q[0] + prev_q[1] * q[1] + prev_q[2] * q[2];
+@@ -358,9 +392,24 @@ void Relay() {
+ 					    sensors.acceleration[0], sensors.acceleration[1], sensors.acceleration[2],
+ 					    sensors.angular_velocity[0], sensors.angular_velocity[1], sensors.angular_velocity[2]);
+ 				}
+-				g_host.publish_pad_motion(g_host.user, 0, &sensors);
+ 			}
+-			g_host.publish_pad(g_host.user, 0, &state);
++			const bool changed = !has_pushed || !SamePadState(state, prev_pushed_state) ||
++			                     (motion && !SamePadMotion(sensors, prev_pushed_motion));
++			if (!uses_real_gyro || changed) {
++				if (motion) {
++					g_host.publish_pad_motion(g_host.user, 0, &sensors);
++				}
++				g_host.publish_pad(g_host.user, 0, &state);
++				if (uses_real_gyro) {
++					Controller::ConsumeRelayMotion(handle);
++				}
++				if (changed) {
++					prev_pushed_state  = state;
++					prev_pushed_motion = sensors;
++					last_push_time     = now;
++					has_pushed         = true;
++				}
++			}
+ 		}
+ 		ApplyPadOutput(handle, output_seen, output_applied);
+ 		std::this_thread::sleep_for(std::chrono::milliseconds(4));
+@@ -563,6 +612,10 @@ bool BridgeGuestAccessFault(const Common::HostException::ExceptionInfo& info) {
  		                                reinterpret_cast<LPCWSTR>(info.exception_address), &module) != 0 &&
  		             module == game;
  	}
@@ -15755,7 +15996,7 @@ index b8628fcd..7cdc3531 100644
  	const GuestLoad::FaultScope guest_load(guest_code ? info.native_context : nullptr);
  	return Libs::LibKernel::Memory::HandleGpuFault(access, info.access_violation_vaddr);
  }
-@@ -602,11 +608,20 @@ void RendererThread() {
+@@ -602,11 +655,20 @@ void RendererThread() {
  	{
  		Common::Subsystems subsystems(true);
  		Config::ConfigOptions options {};
@@ -15776,7 +16017,7 @@ index b8628fcd..7cdc3531 100644
  		// KYTY_GPU_FULLSCREEN=1: start in desktop fullscreen with the cursor hidden (F11 or Alt+Enter
  		// still toggles it).
  		if (const char* fullscreen = std::getenv("KYTY_GPU_FULLSCREEN"); fullscreen != nullptr && fullscreen[0] == '1') {
-@@ -931,8 +946,20 @@ extern "C" KYTY_GPU_EXPORT uint64_t KytyGpuQueuePadAudio(uint32_t freq, int is_s
+@@ -931,8 +993,20 @@ extern "C" KYTY_GPU_EXPORT uint64_t KytyGpuQueuePadAudio(uint32_t freq, int is_s
  	if (data == nullptr || frames == 0 || channels == 0 || freq == 0) {
  		return 0;
  	}
@@ -15914,18 +16155,19 @@ index 9302f3e3..25171eb7 100644
  		return true;
  	}
 diff --git a/src/libs/controller.cpp b/src/libs/controller.cpp
-index ad393f7e..28c19af7 100644
+index ad393f7e..f274bca3 100644
 --- a/src/libs/controller.cpp
 +++ b/src/libs/controller.cpp
-@@ -13,6 +13,7 @@
+@@ -13,6 +13,8 @@
  #include "libs/errno.h"
  #include "libs/libs.h"
  #include "libs/padData.h"
++#include "libs/padMotionFilter.h"
 +#include "libs/vrGamepadBridge.h"
  
  #include <algorithm>
  #include <array>
-@@ -36,6 +37,10 @@ static_assert(PAD_HANDLE + Config::MAX_PLAYERS <= PAD_HANDLE_VR_LEFT);
+@@ -36,6 +38,10 @@ static_assert(PAD_HANDLE + Config::MAX_PLAYERS <= PAD_HANDLE_VR_LEFT);
  constexpr uint32_t RUMBLE_DURATION_MS = 0xffff;
  constexpr uint32_t RELEASE_FLUSH_MS   = 50;
  
@@ -15936,7 +16178,7 @@ index ad393f7e..28c19af7 100644
  struct PadControllerInformation {
  	float    touch_pixel_density;
  	uint16_t touch_resolution_x;
-@@ -130,6 +135,7 @@ public:
+@@ -130,6 +136,7 @@ public:
  	void SetMotionSensorState(bool enable);
  	void ResetOrientation();
  	void ToggleGyroEmulation(int id);
@@ -15944,15 +16186,18 @@ index ad393f7e..28c19af7 100644
  	void ResetInputState();
  	void GetConnectionInfo(bool* flag, int* count);
  	void SetVibration(uint8_t large_motor, uint8_t small_motor);
-@@ -141,6 +147,7 @@ public:
+@@ -141,6 +148,10 @@ public:
  	float GetSettingScale(Setting setting) const;
  	void ReadState(ControllerState* state, bool* flag, int* count);
  	int  ReadStates(ControllerState* states, int states_num, bool* flag, int* count);
++	[[nodiscard]] bool HasActiveRealGyro();
++	void               PeekRelayMotion(float dt_sec, PadData* data);
++	void               ConsumeRelayMotion();
 +	[[nodiscard]] bool ShouldUseVrMotion(uint64_t last_vr_us, uint64_t now_us, bool* motion_enabled);
  
  private:
  	static constexpr uint32_t STATES_MAX = 64;
-@@ -154,18 +161,32 @@ private:
+@@ -154,18 +165,32 @@ private:
  	void AddState();
  	// Emulated tilt: the right stick drives pitch and roll instead of the stick axes.
  	void UpdateEmulatedTilt();
@@ -15989,7 +16234,15 @@ index ad393f7e..28c19af7 100644
  	uint64_t         m_emulated_time   = 0;
  	std::array<int, 2> m_emulated_stick {128, 128};
  	// Accelerometer gravity direction in the reset frame.
-@@ -286,14 +307,29 @@ float GetSettingScale(Setting setting) {
+@@ -185,6 +210,7 @@ private:
+ 	PadTriggerEffectParam  m_state_effect {};
+ 	// Setting changes share the output lock; audio only needs an atomic scale snapshot.
+ 	std::array<std::atomic<uint32_t>, 3> m_setting_steps {};
++	PadMotionFilter                      m_motion_filter;
+ };
+ 
+ static std::array<std::unique_ptr<GameController>, Config::MAX_PLAYERS> g_players;
+@@ -286,14 +312,29 @@ float GetSettingScale(Setting setting) {
  }
  
  void GameController::CycleSetting(Setting setting) {
@@ -16027,7 +16280,7 @@ index ad393f7e..28c19af7 100644
  	}
  }
  
-@@ -307,7 +343,14 @@ float GameController::GetSettingScale(Setting setting) const {
+@@ -307,7 +348,14 @@ float GameController::GetSettingScale(Setting setting) const {
  	if (setting == Setting::VibrationIntensity) {
  		return INTENSITY[step] * (Config::GetControllerVibrationIntensity() / 100.0f);
  	}
@@ -16043,7 +16296,7 @@ index ad393f7e..28c19af7 100644
  }
  
  static uint8_t Scale(uint8_t value, float scale) {
-@@ -516,22 +559,46 @@ static bool HostInputOnly() {
+@@ -516,22 +564,46 @@ static bool HostInputOnly() {
  	return enabled;
  }
  
@@ -16095,7 +16348,7 @@ index ad393f7e..28c19af7 100644
  			}
  		}
  	}
-@@ -540,8 +607,11 @@ void GameController::SetDevices(int active_id) {
+@@ -540,14 +612,18 @@ void GameController::SetDevices(int active_id) {
  	if (!m_connected && new_connected) {
  		m_connected_count++;
  	}
@@ -16109,7 +16362,14 @@ index ad393f7e..28c19af7 100644
  	m_state         = {};
  	m_gyro_time     = 0;
  	m_gyro_emulation = false;
-@@ -616,6 +686,9 @@ void GameController::Button(int id, uint32_t button, bool down) {
+ 	m_emulated_time  = 0;
+ 	m_emulated_stick = {128, 128};
+ 	m_up_reference_valid = false;
++	m_motion_filter.ResetAll();
+ 	m_states_num    = 0;
+ 	m_first_state   = 0;
+ 	m_next_touch_id = 1;
+@@ -616,6 +692,9 @@ void GameController::Button(int id, uint32_t button, bool down) {
  	// Keyboard events are routed to the configured player's port.
  	if (m_active_id == id || id == HOST_INPUT_CONTROLLER_ID) {
  		m_state.time = LibKernel::KernelGetProcessTime();
@@ -16119,7 +16379,7 @@ index ad393f7e..28c19af7 100644
  
  		m_state.buttons = down ? m_state.buttons | button : m_state.buttons & ~button;
  
-@@ -628,6 +701,13 @@ void GameController::Axis(int id, Controller::Axis axis, int value) {
+@@ -628,6 +707,13 @@ void GameController::Axis(int id, Controller::Axis axis, int value) {
  
  	if (m_active_id == id || id == HOST_INPUT_CONTROLLER_ID) {
  		m_state.time = LibKernel::KernelGetProcessTime();
@@ -16133,11 +16393,42 @@ index ad393f7e..28c19af7 100644
  
  		int axis_id = static_cast<int>(axis);
  
-@@ -781,6 +861,18 @@ void GameController::Motion(int id, Sensor sensor, const float* data, uint64_t t
+@@ -727,9 +813,13 @@ void GameController::Motion(int id, Sensor sensor, const float* data, uint64_t t
+ 
+ 	// Convert acceleration to G; angular velocity is already in rad/s.
+ 	if (sensor == Sensor::Accel) {
+-		for (int i = 0; i < 3; i++) {
+-			m_state.accel[i] = data[i] / SDL_STANDARD_GRAVITY;
++		const PadMotionFilter::Vec3 accel_g {data[0] / SDL_STANDARD_GRAVITY,
++		                                     data[1] / SDL_STANDARD_GRAVITY,
++		                                     data[2] / SDL_STANDARD_GRAVITY};
++		if (!m_motion_filter.OnAccelG(accel_g)) {
++			return;
+ 		}
++		m_state.accel = accel_g;
+ 		// Capture gravity near 1 G to limit interference from linear acceleration.
+ 		const float magnitude = Length(m_state.accel);
+ 		if (!m_up_reference_valid && magnitude > 0.9f && magnitude < 1.1f) {
+@@ -739,8 +829,12 @@ void GameController::Motion(int id, Sensor sensor, const float* data, uint64_t t
+ 			m_up_reference_valid = true;
+ 		}
+ 	} else {
+-		std::copy_n(data, 3, m_state.gyro.begin());
+-		// Mahony tilt correction; heading is unobservable and reported gyro values stay raw.
++		PadMotionFilter::Vec3 calibrated_gyro {};
++		if (!m_motion_filter.OnGyro({data[0], data[1], data[2]}, time_us, calibrated_gyro)) {
++			return;
++		}
++		m_state.gyro = calibrated_gyro;
++		// Mahony tilt correction; heading is unobservable and reported gyro values stay bias-free.
+ 		auto        rate      = m_state.gyro;
+ 		const float magnitude = Length(m_state.accel);
+ 		if (m_up_reference_valid && magnitude > 0.8f && magnitude < 1.2f) {
+@@ -781,6 +875,18 @@ void GameController::Motion(int id, Sensor sensor, const float* data, uint64_t t
  		m_gyro_time = time_us;
  	}
  	m_state.time = LibKernel::KernelGetProcessTime();
-+	if (Length(m_state.gyro) > 0.35f) {
++	if (Length(m_state.gyro) > PadMotionFilter::ACTIVE_MOTION_RAD_S) {
 +		m_last_motion_us = m_state.time;
 +	}
 +	// Pure sensor updates do not change buttons/touch: coalesce into the latest unread ring entry
@@ -16152,7 +16443,15 @@ index ad393f7e..28c19af7 100644
  	AddState();
  }
  
-@@ -805,7 +897,13 @@ static Quat QuatMultiply(const Quat& a, const Quat& b) {
+@@ -792,6 +898,7 @@ void GameController::SetMotionSensorState(bool enable) {
+ 		m_state.accel        = {0.0f, 1.0f, 0.0f};
+ 		m_state.gyro         = {};
+ 		m_up_reference_valid = false;
++		m_motion_filter.ResetDeltaOnly();
+ 		m_state.time         = LibKernel::KernelGetProcessTime();
+ 		AddState();
+ 	}
+@@ -805,7 +912,13 @@ static Quat QuatMultiply(const Quat& a, const Quat& b) {
  }
  
  void GameController::UpdateEmulatedTilt() {
@@ -16167,7 +16466,7 @@ index ad393f7e..28c19af7 100644
  	const auto      angle     = [](int value) {
          return std::clamp((value - 128) / 127.0f, -1.0f, 1.0f) * max_angle;
  	};
-@@ -842,18 +940,36 @@ void GameController::UpdateEmulatedTilt() {
+@@ -842,18 +955,36 @@ void GameController::UpdateEmulatedTilt() {
  
  void GameController::ToggleGyroEmulation(int id) {
  	Common::LockGuard lock(m_mutex);
@@ -16209,10 +16508,41 @@ index ad393f7e..28c19af7 100644
  	m_emulated_time  = 0;
  	m_state.time     = LibKernel::KernelGetProcessTime();
  	if (m_gyro_emulation) {
-@@ -882,6 +998,26 @@ void GameController::ResetOrientation() {
+@@ -878,10 +1009,57 @@ void GameController::ResetOrientation() {
+ 	m_state.orientation  = {0.0f, 0.0f, 0.0f, 1.0f};
+ 	m_gyro_time          = 0;
+ 	m_up_reference_valid = false;
++	m_motion_filter.ResetDeltaOnly();
+ 	m_state.time        = LibKernel::KernelGetProcessTime();
  	AddState();
  }
  
++bool GameController::HasActiveRealGyro() {
++	Common::LockGuard lock(m_mutex);
++	return m_connected && m_has_real_gyro && m_motion_enabled && !m_gyro_emulation;
++}
++
++void GameController::PeekRelayMotion(float dt_sec, PadData* data) {
++	Common::LockGuard lock(m_mutex);
++	if (!m_connected || !m_has_real_gyro || !m_motion_enabled || m_gyro_emulation || data == nullptr) {
++		return;
++	}
++	PadMotionFilter::Vec3 accel_g {};
++	PadMotionFilter::Vec3 gyro {};
++	m_motion_filter.PeekRelaySample(dt_sec, accel_g, gyro);
++	data->acceleration_x     = accel_g[0];
++	data->acceleration_y     = accel_g[1];
++	data->acceleration_z     = accel_g[2];
++	data->angular_velocity_x = gyro[0];
++	data->angular_velocity_y = gyro[1];
++	data->angular_velocity_z = gyro[2];
++}
++
++void GameController::ConsumeRelayMotion() {
++	Common::LockGuard lock(m_mutex);
++	m_motion_filter.ConsumeRelaySample();
++}
++
 +bool GameController::ShouldUseVrMotion(uint64_t last_vr_us, uint64_t now_us, bool* motion_enabled) {
 +	Common::LockGuard lock(m_mutex);
 +	*motion_enabled = m_motion_enabled;
@@ -16236,7 +16566,7 @@ index ad393f7e..28c19af7 100644
  void GameController::ResetInputState() {
  	Common::LockGuard lock(m_mutex);
  	m_state.buttons = 0;
-@@ -906,7 +1042,9 @@ static void StopHostPad(SDL_Gamepad* pad) {
+@@ -906,7 +1084,9 @@ static void StopHostPad(SDL_Gamepad* pad) {
  		(void)SDL_SendGamepadEffect(pad, &effect, sizeof(effect));
  	}
  	(void)SDL_RumbleGamepad(pad, 0, 0, 0);
@@ -16247,7 +16577,7 @@ index ad393f7e..28c19af7 100644
  }
  
  // ASTROHYBRID_RUMBLE_SCALE=percent (default 100, 0..200): rumble strength for pads other than a
-@@ -933,92 +1071,156 @@ static uint16_t HostRumble(int id, uint8_t motor) {
+@@ -933,92 +1113,156 @@ static uint16_t HostRumble(int id, uint8_t motor) {
  }
  
  void GameController::SetVibration(uint8_t large_motor, uint8_t small_motor) {
@@ -16370,14 +16700,14 @@ index ad393f7e..28c19af7 100644
 +	}
 +	if (active_id == HOST_INPUT_CONTROLLER_ID || active_id == -1) {
 +		return;
-+	}
+ 	}
+-	if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(m_active_id));
+-	    pad != nullptr) {
 +	// Skip non-RGB LED controllers (e.g. Switch Pro Home LED, whose SetHomeLight subcommand blocks
 +	// up to 500ms waiting for an ACK inside SDL_LockJoysticks() on third-party BT pads).
 +	if (IsSwitchGamepad(active_id)) {
 +		return;
- 	}
--	if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(m_active_id));
--	    pad != nullptr) {
++	}
 +	SDL_LockJoysticks();
 +	if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(active_id));
 +	    SupportsRgbLed(pad)) {
@@ -16456,7 +16786,7 @@ index ad393f7e..28c19af7 100644
  	}
  	return true;
  }
-@@ -1044,13 +1246,13 @@ void GameController::GetTriggerEffectState(int32_t* state) {
+@@ -1044,13 +1288,13 @@ void GameController::GetTriggerEffectState(int32_t* state) {
  	}
  }
  
@@ -16473,7 +16803,7 @@ index ad393f7e..28c19af7 100644
  	if ((param.trigger_mask & 0x01u) != 0) {
  		effect.enable_bits |= 0x08;
  		if (!trigger_effect_to_dualsense(param.command[0], effect.left_trigger, scale)) {
-@@ -1063,15 +1265,25 @@ bool GameController::SendTriggerEffect(const PadTriggerEffectParam& param) {
+@@ -1063,15 +1307,25 @@ bool GameController::SendTriggerEffect(const PadTriggerEffectParam& param) {
  			return false;
  		}
  	}
@@ -16506,7 +16836,7 @@ index ad393f7e..28c19af7 100644
  }
  
  void GameController::GetConnectionInfo(bool* flag, int* count) {
-@@ -1248,7 +1460,9 @@ static void LogPad(int id) {
+@@ -1248,7 +1502,9 @@ static void LogPad(int id) {
  	             SDL_GetGamepadStringForType(SDL_GetGamepadType(pad)), SDL_GetGamepadVendor(pad),
  	             SDL_GetGamepadProduct(pad),
  	             SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false) ? "yes" : "no",
@@ -16517,7 +16847,7 @@ index ad393f7e..28c19af7 100644
  	std::fflush(stderr);
  }
  
-@@ -1321,8 +1535,8 @@ void Connect(int id) {
+@@ -1321,8 +1577,8 @@ void Connect(int id) {
  	}
  	g_pad_players.emplace_back(id, -1);
  	RefreshPlayers();
@@ -16527,7 +16857,7 @@ index ad393f7e..28c19af7 100644
  		FollowPad(id, true);
  	}
  }
-@@ -1386,6 +1600,13 @@ void ToggleGyroEmulation(int id) {
+@@ -1386,6 +1642,13 @@ void ToggleGyroEmulation(int id) {
  	}
  }
  
@@ -16541,7 +16871,7 @@ index ad393f7e..28c19af7 100644
  void ResetInputState() {
  	for (const auto& player: g_players) {
  		if (player != nullptr) {
-@@ -1402,7 +1623,14 @@ bool IsPlayerConnected(int player) {
+@@ -1402,7 +1665,14 @@ bool IsPlayerConnected(int player) {
  	if (player < 0 || player >= Config::MAX_PLAYERS || g_players[player] == nullptr) {
  		return false;
  	}
@@ -16557,7 +16887,7 @@ index ad393f7e..28c19af7 100644
  }
  
  bool GameController::PadOpenArgsAreValid(int user_id, int type, int index) const {
-@@ -1578,6 +1806,12 @@ int KYTY_SYSV_ABI PadResetOrientation(int handle) {
+@@ -1578,6 +1848,12 @@ int KYTY_SYSV_ABI PadResetOrientation(int handle) {
  	}
  
  	PlayerForHandle(handle)->ResetOrientation();
@@ -16570,7 +16900,7 @@ index ad393f7e..28c19af7 100644
  	return OK;
  }
  
-@@ -1594,6 +1828,11 @@ int KYTY_SYSV_ABI PadGetControllerInformation(int handle, PadControllerInformati
+@@ -1594,6 +1870,11 @@ int KYTY_SYSV_ABI PadGetControllerInformation(int handle, PadControllerInformati
  	int  connected_count = 0;
  	bool connected       = false;
  	PlayerForHandle(handle)->GetConnectionInfo(&connected, &connected_count);
@@ -16582,10 +16912,28 @@ index ad393f7e..28c19af7 100644
  
  	std::memset(info, 0, sizeof(*info));
  
-@@ -1642,6 +1881,30 @@ int KYTY_SYSV_ABI PadReadState(int handle, PadData* data) {
+@@ -1624,9 +1905,7 @@ int KYTY_SYSV_ABI PadIsRemoteController(int handle, bool* is_remote) {
+ 	return OK;
+ }
+ 
+-int KYTY_SYSV_ABI PadReadState(int handle, PadData* data) {
+-	PRINT_NAME();
+-
++static int ReadPadStateInternal(int handle, PadData* data, bool* out_used_vr_motion) {
+ 	if (const auto error = PadCheckHandle(handle); error != OK) {
+ 		return error;
+ 	}
+@@ -1638,13 +1917,74 @@ int KYTY_SYSV_ABI PadReadState(int handle, PadData* data) {
+ 	bool            connected       = false;
+ 	ControllerState state;
+ 
+-	PlayerForHandle(handle)->ReadState(&state, &connected, &connected_count);
++	auto* player = PlayerForHandle(handle);
++	player->ReadState(&state, &connected, &connected_count);
  
  	pad_fill_data(data, state, connected, connected_count);
  
++	bool used_vr_motion = false;
 +	if (handle == PAD_HANDLE && VrGamepad::Enabled()) {
 +		const auto vr_left  = Vr::OpenXrGetController(0);
 +		const auto vr_right = Vr::OpenXrGetController(1);
@@ -16593,7 +16941,7 @@ index ad393f7e..28c19af7 100644
 +			const auto now_us     = LibKernel::KernelGetProcessTime();
 +			const auto frame_pose = Vr::OpenXrGetFramePose();
 +			bool       motion_on  = true;
-+			const bool use_motion = PlayerForHandle(handle)->ShouldUseVrMotion(
++			const bool use_motion = player->ShouldUseVrMotion(
 +			    g_last_vr_input_us.load(std::memory_order_relaxed), now_us, &motion_on);
 +			VrGamepad::MotionSample motion {};
 +			{
@@ -16602,18 +16950,56 @@ index ad393f7e..28c19af7 100644
 +				                                    frame_pose.recenter_generation, now_us,
 +				                                    motion_on);
 +			}
-+			const auto vr_res = VrGamepad::MergeIntoPadData(
-+			    data, vr_left, vr_right, now_us, use_motion && motion.valid ? &motion : nullptr);
++			const auto* motion_ptr = use_motion && motion.valid ? &motion : nullptr;
++			const auto  vr_res = VrGamepad::MergeIntoPadData(data, vr_left, vr_right, now_us, motion_ptr);
++			used_vr_motion     = motion_ptr != nullptr;
 +			if (vr_res.active_input) {
 +				g_last_vr_input_us.store(now_us, std::memory_order_relaxed);
 +			}
 +		}
 +	}
++	if (out_used_vr_motion != nullptr) {
++		*out_used_vr_motion = used_vr_motion;
++	}
++	return OK;
++}
 +
++int KYTY_SYSV_ABI PadReadState(int handle, PadData* data) {
++	PRINT_NAME();
++	return ReadPadStateInternal(handle, data, nullptr);
++}
++
++int ReadRelayState(int handle, float dt_sec, PadData* data, bool* uses_real_gyro) {
++	if (uses_real_gyro != nullptr) {
++		*uses_real_gyro = false;
++	}
++	bool       used_vr_motion = false;
++	const int  error          = ReadPadStateInternal(handle, data, &used_vr_motion);
++	if (error != OK) {
++		return error;
++	}
++	auto* player = PlayerForHandle(handle);
++	if (used_vr_motion) {
++		player->ConsumeRelayMotion();
++	} else if (player->HasActiveRealGyro()) {
++		player->PeekRelayMotion(dt_sec, data);
++		if (uses_real_gyro != nullptr) {
++			*uses_real_gyro = true;
++		}
++	}
  	return OK;
  }
  
-@@ -1676,12 +1939,79 @@ int KYTY_SYSV_ABI PadRead(int handle, PadData* data, int num) {
++void ConsumeRelayMotion(int handle) {
++	if (PadCheckHandle(handle) == OK) {
++		PlayerForHandle(handle)->ConsumeRelayMotion();
++	}
++}
++
+ int KYTY_SYSV_ABI PadRead(int handle, PadData* data, int num) {
+ 	PRINT_NAME();
+ 
+@@ -1676,12 +2016,79 @@ int KYTY_SYSV_ABI PadRead(int handle, PadData* data, int num) {
  		pad_fill_data(&data[i], states[i], connected, connected_count);
  	}
  
@@ -16694,7 +17080,7 @@ index ad393f7e..28c19af7 100644
  
  	if (const auto error = PadCheckHandle(handle); error != OK) {
  		return error;
-@@ -1694,7 +2024,7 @@ int KYTY_SYSV_ABI PadSetVibration(int handle, const PadVibrationParam* param) {
+@@ -1694,7 +2101,7 @@ int KYTY_SYSV_ABI PadSetVibration(int handle, const PadVibrationParam* param) {
  	     "\t small_motor = %d\n",
  	     static_cast<int>(param->large_motor), static_cast<int>(param->small_motor));
  
@@ -16703,7 +17089,7 @@ index ad393f7e..28c19af7 100644
  
  	return OK;
  }
-@@ -1711,7 +2041,6 @@ int KYTY_SYSV_ABI PadResetLightBar(int handle) {
+@@ -1711,7 +2118,6 @@ int KYTY_SYSV_ABI PadResetLightBar(int handle) {
  
  int KYTY_SYSV_ABI PadSetLightBar(int handle, const PadLightBarParam* param) {
  	PRINT_NAME();
@@ -16711,7 +17097,7 @@ index ad393f7e..28c19af7 100644
  
  	if (const auto error = PadCheckHandle(handle); error != OK) {
  		return error;
-@@ -1727,7 +2056,6 @@ int KYTY_SYSV_ABI PadSetLightBar(int handle, const PadLightBarParam* param) {
+@@ -1727,7 +2133,6 @@ int KYTY_SYSV_ABI PadSetLightBar(int handle, const PadLightBarParam* param) {
  
  int KYTY_SYSV_ABI PadSetTriggerEffect(int handle, const PadTriggerEffectParam* param) {
  	PRINT_NAME();
@@ -16720,7 +17106,7 @@ index ad393f7e..28c19af7 100644
  	if (const auto error = PadCheckHandle(handle); error != OK) {
  		return error;
 diff --git a/src/libs/controller.h b/src/libs/controller.h
-index 1dd3379a..2177b96c 100644
+index 1dd3379a..e70dd01d 100644
 --- a/src/libs/controller.h
 +++ b/src/libs/controller.h
 @@ -84,6 +84,8 @@ void SetRightStick(int id, int x, int y);
@@ -16732,9 +17118,12 @@ index 1dd3379a..2177b96c 100644
  void ResetInputState();
  int  GetActiveControllerId();
  // True when the player has a keyboard or gamepad assigned.
-@@ -135,6 +137,8 @@ int KYTY_SYSV_ABI PadIsRemoteController(int handle, bool* is_remote);
+@@ -134,7 +136,11 @@ int KYTY_SYSV_ABI PadGetControllerInformation(int handle, PadControllerInformati
+ int KYTY_SYSV_ABI PadIsRemoteController(int handle, bool* is_remote);
  int KYTY_SYSV_ABI PadReadState(int handle, PadData* data);
  int KYTY_SYSV_ABI PadRead(int handle, PadData* data, int num);
++int               ReadRelayState(int handle, float dt_sec, PadData* data, bool* uses_real_gyro);
++void              ConsumeRelayMotion(int handle);
  int KYTY_SYSV_ABI PadSetVibration(int handle, const PadVibrationParam* param);
 +void              PadSetBridgeVibration(int handle, uint8_t game_large, uint8_t game_small,
 +                                        uint8_t audio_large, uint8_t audio_small);
@@ -17024,6 +17413,332 @@ index 05be7af2..5e172c71 100644
  // Also restores the headphone routing.
  void Shutdown();
  
+diff --git a/src/libs/padMotionFilter.h b/src/libs/padMotionFilter.h
+new file mode 100644
+index 00000000..5877c656
+--- /dev/null
++++ b/src/libs/padMotionFilter.h
+@@ -0,0 +1,320 @@
++#ifndef EMULATOR_SRC_LIBS_PADMOTIONFILTER_H_
++#define EMULATOR_SRC_LIBS_PADMOTIONFILTER_H_
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdint>
++#include <cstdlib>
++
++namespace Libs::Controller {
++
++// Conditions physical gamepad IMU samples to match PS5 scePad behavior:
++// 1. Tracks and removes stationary gyro zero-rate bias (handles both factory SPI residual drift and
++//    fallback/uncalibrated DualSense reports when the controller is held still).
++// 2. Applies a smooth radial noise deadband so micro-jitter does not spin yaw while preserving 1:1
++//    turning rate above the noise floor.
++// 3. Accumulates pure hardware-timestamp gyro rotation into a delta quaternion across high-rate
++//    500-1000 Hz Bluetooth / 250 Hz USB bursts so the 4 ms hybrid relay never drops intermediate
++//    motion or integrates trailing rebound samples across frame gaps.
++class PadMotionFilter {
++public:
++	using Vec3 = std::array<float, 3>;
++	using Quat = std::array<float, 4>; // x, y, z, w
++
++	static constexpr float GYRO_DEADBAND_LOW_RAD_S      = 0.012f; // ~0.69 deg/s
++	static constexpr float GYRO_DEADBAND_HIGH_RAD_S     = 0.024f; // ~1.38 deg/s
++	static constexpr float ACTIVE_MOTION_RAD_S          = 0.080f; // ~4.58 deg/s
++	static constexpr float GRAVITY_DEFAULT_G            = 1.0f;
++	static constexpr float MIN_GRAVITY_G                = 0.85f;
++	static constexpr float MAX_GRAVITY_G                = 1.15f;
++	static constexpr float ACCEL_PTP_STILL_G            = 0.06f;
++	static constexpr float ACCEL_PTP_LARGE_BIAS_G       = 0.035f;
++	static constexpr float GYRO_PTP_STILL_RAD_S         = 0.050f;
++	static constexpr float GYRO_PTP_LARGE_BIAS_RAD_S    = 0.035f;
++	static constexpr float MAX_NORMAL_BIAS_STEP_RAD_S   = 0.25f; // ~14.3 deg/s thermal/residual
++	static constexpr float MAX_LARGE_RAW_BIAS_RAD_S     = 5.0f;  // rejected flash calibration
++	static constexpr uint64_t STATIONARY_WINDOW_US      = 350000ULL;
++	static constexpr uint64_t LARGE_BIAS_WINDOW_US      = 500000ULL;
++	static constexpr uint64_t MAX_GYRO_INTERVAL_US      = 100000ULL;
++	static constexpr uint32_t STATIONARY_MIN_GYRO_COUNT = 16;
++	static constexpr uint32_t STATIONARY_MIN_ACC_COUNT  = 4;
++
++	static bool CalibrationEnabled() {
++		static const bool enabled = [] {
++			const char* value = std::getenv("ASTROHYBRID_GYRO_CALIBRATION");
++			return value == nullptr || value[0] != '0';
++		}();
++		return enabled;
++	}
++
++	void ResetAll() {
++		m_raw_accel         = {0.0f, GRAVITY_DEFAULT_G, 0.0f};
++		m_bias              = {};
++		m_bias_initialized  = false;
++		m_relay_accel_sum   = {};
++		m_relay_accel_count = 0;
++		ResetDeltaOnly();
++		ResetStillnessWindow();
++	}
++
++	void ResetDeltaOnly() {
++		m_relay_delta_q      = {0.0f, 0.0f, 0.0f, 1.0f};
++		m_relay_gyro_time_us = 0;
++		m_relay_accel_sum    = {};
++		m_relay_accel_count  = 0;
++		m_last_gyro_us       = 0;
++	}
++
++	// Accel input is in controller local G units.
++	bool OnAccelG(const Vec3& accel_g) {
++		if (!IsFinite(accel_g)) {
++			return false;
++		}
++		m_raw_accel = accel_g;
++		for (int i = 0; i < 3; ++i) {
++			m_relay_accel_sum[i] += accel_g[i];
++		}
++		m_relay_accel_count++;
++
++		const float mag = Length(accel_g);
++		if (mag < MIN_GRAVITY_G || mag > MAX_GRAVITY_G) {
++			ResetStillnessWindow();
++			return true;
++		}
++		if (m_window_gyro_count > 0) {
++			if (m_window_accel_count == 0) {
++				m_accel_min = accel_g;
++				m_accel_max = accel_g;
++			} else {
++				for (int i = 0; i < 3; ++i) {
++					m_accel_min[i] = std::min(m_accel_min[i], accel_g[i]);
++					m_accel_max[i] = std::max(m_accel_max[i], accel_g[i]);
++				}
++			}
++			m_window_accel_count++;
++			if (MaxSpread(m_accel_min, m_accel_max) > ACCEL_PTP_STILL_G) {
++				ResetStillnessWindow();
++			}
++		}
++		return true;
++	}
++
++	// Gyro input is in SDL rad/s and sensor_time_us is in microseconds.
++	// Outputs conditioned angular velocity (bias removed + smooth deadband) and returns true if valid.
++	bool OnGyro(const Vec3& raw_gyro, uint64_t sensor_time_us, Vec3& out_gyro) {
++		if (!IsFinite(raw_gyro)) {
++			return false;
++		}
++
++		if (CalibrationEnabled()) {
++			UpdateStillnessBias(raw_gyro, sensor_time_us);
++			Vec3 unbiased {};
++			for (int i = 0; i < 3; ++i) {
++				unbiased[i] = raw_gyro[i] - m_bias[i];
++			}
++			out_gyro = ApplySmoothRadialDeadband(unbiased);
++		} else {
++			out_gyro = raw_gyro;
++		}
++
++		if (m_relay_gyro_time_us != 0 && sensor_time_us > m_relay_gyro_time_us &&
++		    (sensor_time_us - m_relay_gyro_time_us) <= MAX_GYRO_INTERVAL_US) {
++			const float dt = static_cast<float>(sensor_time_us - m_relay_gyro_time_us) * 1e-6f;
++			IntegrateBodyDelta(out_gyro, dt);
++		}
++		m_relay_gyro_time_us = sensor_time_us;
++		return true;
++	}
++
++	void PeekRelaySample(float dt_sec, Vec3& out_accel_g, Vec3& out_gyro_rad_s) const {
++		if (m_relay_accel_count > 0) {
++			const float inv = 1.0f / static_cast<float>(m_relay_accel_count);
++			out_accel_g     = {m_relay_accel_sum[0] * inv, m_relay_accel_sum[1] * inv,
++			                   m_relay_accel_sum[2] * inv};
++		} else {
++			out_accel_g = m_raw_accel;
++		}
++
++		out_gyro_rad_s = {};
++		if (dt_sec <= 0.0005f) {
++			return;
++		}
++		Quat q = m_relay_delta_q;
++		if (q[3] < 0.0f) {
++			for (float& v: q) {
++				v = -v;
++			}
++		}
++		const float v_len = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]);
++		if (v_len > 1e-6f) {
++			const float rate = (2.0f * std::atan2(v_len, q[3])) / (dt_sec * v_len);
++			out_gyro_rad_s   = {q[0] * rate, q[1] * rate, q[2] * rate};
++		}
++	}
++
++	void ConsumeRelaySample() {
++		m_relay_delta_q     = {0.0f, 0.0f, 0.0f, 1.0f};
++		m_relay_accel_sum   = {};
++		m_relay_accel_count = 0;
++	}
++
++	[[nodiscard]] Vec3  Bias() const { return m_bias; }
++	[[nodiscard]] bool  BiasInitialized() const { return m_bias_initialized; }
++	[[nodiscard]] Quat  DeltaQuat() const { return m_relay_delta_q; }
++
++	static Vec3 ApplySmoothRadialDeadband(const Vec3& v) {
++		const float mag = Length(v);
++		if (mag <= GYRO_DEADBAND_LOW_RAD_S || !std::isfinite(mag)) {
++			return {};
++		}
++		if (mag >= GYRO_DEADBAND_HIGH_RAD_S) {
++			return v;
++		}
++		const float scale =
++		    (mag - GYRO_DEADBAND_LOW_RAD_S) / (GYRO_DEADBAND_HIGH_RAD_S - GYRO_DEADBAND_LOW_RAD_S);
++		return {v[0] * scale, v[1] * scale, v[2] * scale};
++	}
++
++private:
++	static bool IsFinite(const Vec3& v) {
++		return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
++	}
++
++	static float Length(const Vec3& v) {
++		return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
++	}
++
++	static float MaxSpread(const Vec3& lo, const Vec3& hi) {
++		return std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]});
++	}
++
++	void ResetStillnessWindow() {
++		m_window_start_us    = 0;
++		m_window_gyro_count  = 0;
++		m_window_accel_count = 0;
++		m_gyro_sum           = {};
++		m_gyro_min           = {};
++		m_gyro_max           = {};
++		m_accel_min          = {};
++		m_accel_max          = {};
++	}
++
++	void UpdateStillnessBias(const Vec3& raw_gyro, uint64_t time_us) {
++		if (time_us == 0 || m_last_gyro_us > time_us ||
++		    (m_last_gyro_us != 0 && (time_us - m_last_gyro_us) > MAX_GYRO_INTERVAL_US)) {
++			ResetStillnessWindow();
++		}
++		m_last_gyro_us = time_us;
++
++		const float accel_mag = Length(m_raw_accel);
++		if (accel_mag < MIN_GRAVITY_G || accel_mag > MAX_GRAVITY_G) {
++			ResetStillnessWindow();
++			return;
++		}
++
++		if (m_window_gyro_count == 0) {
++			m_window_start_us    = time_us;
++			m_gyro_sum           = raw_gyro;
++			m_gyro_min           = raw_gyro;
++			m_gyro_max           = raw_gyro;
++			m_window_gyro_count  = 1;
++			m_accel_min          = m_raw_accel;
++			m_accel_max          = m_raw_accel;
++			m_window_accel_count = 1;
++			return;
++		}
++
++		for (int i = 0; i < 3; ++i) {
++			m_gyro_sum[i] += raw_gyro[i];
++			m_gyro_min[i] = std::min(m_gyro_min[i], raw_gyro[i]);
++			m_gyro_max[i] = std::max(m_gyro_max[i], raw_gyro[i]);
++		}
++		m_window_gyro_count++;
++
++		const float gyro_spread = MaxSpread(m_gyro_min, m_gyro_max);
++		if (gyro_spread > GYRO_PTP_STILL_RAD_S) {
++			ResetStillnessWindow();
++			return;
++		}
++
++		const uint64_t elapsed = time_us >= m_window_start_us ? time_us - m_window_start_us : 0;
++		if (elapsed < STATIONARY_WINDOW_US || m_window_gyro_count < STATIONARY_MIN_GYRO_COUNT ||
++		    m_window_accel_count < STATIONARY_MIN_ACC_COUNT) {
++			return;
++		}
++
++		const float inv = 1.0f / static_cast<float>(m_window_gyro_count);
++		const Vec3  mean {m_gyro_sum[0] * inv, m_gyro_sum[1] * inv, m_gyro_sum[2] * inv};
++		const Vec3  diff {mean[0] - m_bias[0], mean[1] - m_bias[1], mean[2] - m_bias[2]};
++		const float step = Length(diff);
++
++		if (step <= MAX_NORMAL_BIAS_STEP_RAD_S) {
++			if (!m_bias_initialized) {
++				m_bias             = mean;
++				m_bias_initialized = true;
++			} else {
++				for (int i = 0; i < 3; ++i) {
++					m_bias[i] += 0.25f * (mean[i] - m_bias[i]);
++				}
++			}
++		} else if (Length(mean) <= MAX_LARGE_RAW_BIAS_RAD_S &&
++		           gyro_spread <= GYRO_PTP_LARGE_BIAS_RAD_S &&
++		           MaxSpread(m_accel_min, m_accel_max) <= ACCEL_PTP_LARGE_BIAS_G) {
++			if (elapsed < LARGE_BIAS_WINDOW_US) {
++				return;
++			}
++			// Accept larger constant bias (e.g. rejected/missing DualSense flash calibration) only
++			// after an extended ultra-quiet stationary period.
++			m_bias             = mean;
++			m_bias_initialized = true;
++		}
++
++		ResetStillnessWindow();
++	}
++
++	void IntegrateBodyDelta(const Vec3& rate, float dt) {
++		const float speed      = Length(rate);
++		const float half_angle = speed * dt * 0.5f;
++		if (half_angle <= 0.0f) {
++			return;
++		}
++		const float scale = std::sin(half_angle) / speed;
++		const float x     = rate[0] * scale;
++		const float y     = rate[1] * scale;
++		const float z     = rate[2] * scale;
++		const float w     = std::cos(half_angle);
++		const auto& q     = m_relay_delta_q;
++		Quat        next {q[3] * x + q[0] * w + q[1] * z - q[2] * y,
++		           q[3] * y - q[0] * z + q[1] * w + q[2] * x,
++		           q[3] * z + q[0] * y - q[1] * x + q[2] * w,
++		           q[3] * w - q[0] * x - q[1] * y - q[2] * z};
++		const float norm =
++		    std::sqrt(next[0] * next[0] + next[1] * next[1] + next[2] * next[2] + next[3] * next[3]);
++		if (norm > 1e-6f && std::isfinite(norm)) {
++			const float inv = 1.0f / norm;
++			m_relay_delta_q = {next[0] * inv, next[1] * inv, next[2] * inv, next[3] * inv};
++		}
++	}
++
++	Vec3     m_raw_accel {0.0f, GRAVITY_DEFAULT_G, 0.0f};
++	Vec3     m_bias {};
++	bool     m_bias_initialized  = false;
++	Vec3     m_relay_accel_sum {};
++	uint32_t m_relay_accel_count = 0;
++	Quat     m_relay_delta_q {0.0f, 0.0f, 0.0f, 1.0f};
++	uint64_t m_relay_gyro_time_us = 0;
++	uint64_t m_last_gyro_us       = 0;
++	uint64_t m_window_start_us    = 0;
++	uint32_t m_window_gyro_count  = 0;
++	uint32_t m_window_accel_count = 0;
++	Vec3     m_gyro_sum {};
++	Vec3     m_gyro_min {};
++	Vec3     m_gyro_max {};
++	Vec3     m_accel_min {};
++	Vec3     m_accel_max {};
++};
++
++} // namespace Libs::Controller
++
++#endif // EMULATOR_SRC_LIBS_PADMOTIONFILTER_H_
 diff --git a/src/libs/vrGamepadBridge.h b/src/libs/vrGamepadBridge.h
 new file mode 100644
 index 00000000..9ffbfade
@@ -17845,6 +18560,124 @@ index 00000000..6572f2d3
 +	      "invalid nominal interval escaped validation");
 +	std::puts("FrameStepTests: elapsed-time integration, bounds, discontinuities and mode transitions passed");
 +}
+diff --git a/tests/GameStepTests.cpp b/tests/GameStepTests.cpp
+new file mode 100644
+index 00000000..c6a89b0a
+--- /dev/null
++++ b/tests/GameStepTests.cpp
+@@ -0,0 +1,112 @@
++#include "graphics/presentation/gameStep.h"
++
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++
++namespace {
++
++using Libs::VideoOut::GameStepFilter;
++
++constexpr uint64_t kFreq = 10'000'000ull; // 10 MHz QPC
++
++void Check(bool condition, const char* message) {
++	if (!condition) {
++		std::fprintf(stderr, "GameStepTests: %s\n", message);
++		std::abort();
++	}
++}
++
++uint64_t TicksFromMs(double ms) {
++	return static_cast<uint64_t>(std::llround(ms * 10'000.0));
++}
++
++void TestFastBurstReaction() {
++	GameStepFilter filter;
++	uint64_t       now = 1'000'000;
++	Check(filter.Update(now, kFreq, 0) == 0.0, "first sample must not produce a rate");
++	for (int i = 0; i < 20; ++i) {
++		now += TicksFromMs(1000.0 / 60.0);
++		(void)filter.Update(now, kFreq, 0);
++	}
++	const double steady = filter.Update(now + TicksFromMs(1000.0 / 60.0), kFreq, 0);
++	now += TicksFromMs(1000.0 / 60.0);
++	Check(std::abs(steady - 60.0) < 0.1, "steady 60 FPS drifted");
++
++	// Sudden confetti drop to 32 FPS (~31.25 ms/frame): must react most of the way within 4 frames.
++	double after4 = 0.0;
++	for (int i = 0; i < 4; ++i) {
++		now += TicksFromMs(1000.0 / 32.0);
++		after4 = filter.Update(now, kFreq, 0);
++	}
++	Check(after4 <= 36.0 && after4 >= 32.0, "4-frame drop to 32 FPS reacted too slowly or overshot");
++
++	// Recovery back to 60 FPS: must climb back within 7 frames.
++	double rec7 = 0.0;
++	for (int i = 0; i < 7; ++i) {
++		now += TicksFromMs(1000.0 / 60.0);
++		rec7 = filter.Update(now, kFreq, 60);
++	}
++	Check(std::abs(rec7 - 60.0) < 0.1, "7-frame recovery to 60 FPS did not converge cleanly");
++}
++
++void TestQuantized72HzBeatStability() {
++	GameStepFilter filter;
++	uint64_t       now = 1'000'000;
++	(void)filter.Update(now, kFreq, 0);
++	// 60 FPS quantized onto a 72 Hz display produces 4x 13.89 ms + 1x 27.78 ms intervals.
++	for (int cycle = 0; cycle < 15; ++cycle) {
++		for (int i = 0; i < 4; ++i) {
++			now += TicksFromMs(1000.0 / 72.0);
++			const double rate = filter.Update(now, kFreq, 0);
++			if (cycle >= 5) {
++				Check(rate >= 54.0 && rate <= 66.0, "72 Hz beat jittered outside 60 Hz band");
++			}
++		}
++		now += TicksFromMs(2000.0 / 72.0);
++		const double beat = filter.Update(now, kFreq, 0);
++		if (cycle >= 5) {
++			Check(beat >= 54.0 && beat <= 66.0, "single missed 72 Hz vsync spiked game step");
++		}
++	}
++	Check(filter.slow_streak == 1 && filter.fast_streak == 0, "beat streaks did not stay isolated");
++}
++
++void TestSingleStallAndFloorClamp() {
++	GameStepFilter filter;
++	uint64_t       now = 1'000'000;
++	(void)filter.Update(now, kFreq, 0);
++	for (int i = 0; i < 5; ++i) {
++		now += TicksFromMs(1000.0 / 60.0);
++		(void)filter.Update(now, kFreq, 0);
++	}
++	// Single 500 ms loading hitch must not crash the step down excessively.
++	now += TicksFromMs(500.0);
++	const double post_hitch = filter.Update(now, kFreq, 0);
++	Check(post_hitch >= 54.0, "single hitch pulled step down too far");
++
++	// Sustained drop below floor (18 FPS) clamps cleanly to min_hz without dropping below it.
++	double floor_rate = 0.0;
++	for (int i = 0; i < 6; ++i) {
++		now += TicksFromMs(1000.0 / 18.0);
++		floor_rate = filter.Update(now, kFreq, 0, 1.0, 30.0);
++	}
++	Check(floor_rate >= 30.0 && floor_rate <= 33.0, "sustained sub-30 drop did not converge toward 30 Hz floor");
++
++	double custom_floor = 0.0;
++	for (int i = 0; i < 6; ++i) {
++		now += TicksFromMs(1000.0 / 18.0);
++		custom_floor = filter.Update(now, kFreq, 0, 1.0, 20.0);
++	}
++	Check(custom_floor >= 20.0 && custom_floor <= 23.0, "custom 20 Hz floor did not converge cleanly");
++}
++
++} // namespace
++
++int main() {
++	TestFastBurstReaction();
++	TestQuantized72HzBeatStability();
++	TestSingleStallAndFloorClamp();
++	std::puts("GameStepTests: fast burst reaction, 72 Hz beat stability, and floor clamping passed");
++	return 0;
++}
 diff --git a/tests/PadHapticsTests.cpp b/tests/PadHapticsTests.cpp
 index dfa38180..47440e74 100644
 --- a/tests/PadHapticsTests.cpp
@@ -17896,6 +18729,223 @@ index dfa38180..47440e74 100644
 +	TestPs5RumbleFallbackAndTriggerReapply();
  	std::printf("PadHapticsTests: all cases passed\n");
  }
+diff --git a/tests/PadMotionTests.cpp b/tests/PadMotionTests.cpp
+new file mode 100644
+index 00000000..4943df89
+--- /dev/null
++++ b/tests/PadMotionTests.cpp
+@@ -0,0 +1,211 @@
++#include "libs/padMotionFilter.h"
++
++#include <cmath>
++#include <cstdio>
++
++namespace {
++
++using Libs::Controller::PadMotionFilter;
++
++bool Near(float a, float b, float eps = 1e-3f) {
++	return std::fabs(a - b) <= eps;
++}
++
++PadMotionFilter::Quat QuatMul(const PadMotionFilter::Quat& a, const PadMotionFilter::Quat& b) {
++	return {a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
++	        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
++	        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
++	        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]};
++}
++
++PadMotionFilter::Quat ExpBodyRate(const PadMotionFilter::Vec3& w, float dt) {
++	const float speed = std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
++	const float half  = speed * dt * 0.5f;
++	if (half <= 0.0f) {
++		return {0.0f, 0.0f, 0.0f, 1.0f};
++	}
++	const float s = std::sin(half) / speed;
++	return {w[0] * s, w[1] * s, w[2] * s, std::cos(half)};
++}
++
++} // namespace
++
++int main() {
++	// 1. Residual DualSense stationary gyro bias calibrates out cleanly even at a tilted 1G posture.
++	{
++		PadMotionFilter filter;
++		filter.ResetAll();
++		const PadMotionFilter::Vec3 tilted_1g {0.0f, 0.8660254f, 0.5f};
++		const PadMotionFilter::Vec3 residual_bias {-0.005f, -0.013f, 0.003f};
++		uint64_t                    t = 100000;
++		PadMotionFilter::Vec3       out {};
++		for (int i = 0; i < 200; ++i) {
++			const float jitter = ((i % 3) - 1) * 0.003f;
++			filter.OnAccelG(tilted_1g);
++			const bool ok = filter.OnGyro(
++			    {residual_bias[0] + jitter, residual_bias[1] - jitter, residual_bias[2] + 0.5f * jitter},
++			    t, out);
++			if (!ok) {
++				std::fprintf(stderr, "OnGyro unexpectedly failed\n");
++				return 1;
++			}
++			t += 2000; // 500 Hz Bluetooth cadence
++		}
++		const auto bias = filter.Bias();
++		if (!filter.BiasInitialized() || !Near(bias[0], residual_bias[0], 0.002f) ||
++		    !Near(bias[1], residual_bias[1], 0.002f) || !Near(bias[2], residual_bias[2], 0.002f)) {
++			std::fprintf(stderr, "Residual bias calibration failed: bias=(%.5f, %.5f, %.5f)\n",
++			             bias[0], bias[1], bias[2]);
++			return 2;
++		}
++		if (!Near(out[0], 0.0f, 1e-5f) || !Near(out[1], 0.0f, 1e-5f) || !Near(out[2], 0.0f, 1e-5f)) {
++			std::fprintf(stderr, "Stationary deadband failed: out=(%.5f, %.5f, %.5f)\n",
++			             out[0], out[1], out[2]);
++			return 3;
++		}
++		filter.ConsumeRelaySample();
++	}
++
++	// 2. Large missing/rejected flash calibration bias locks only after >= 500 ms ultra-quiet rest.
++	{
++		PadMotionFilter filter;
++		filter.ResetAll();
++		const PadMotionFilter::Vec3 flat_1g {0.0f, 1.0f, 0.0f};
++		const PadMotionFilter::Vec3 uncal_bias {-2.60f, -1.59f, -0.20f};
++		uint64_t                    t = 100000;
++		PadMotionFilter::Vec3       out {};
++		// At 400 ms (< 500 ms), large offset must not lock yet.
++		for (int i = 0; i < 100; ++i) {
++			filter.OnAccelG(flat_1g);
++			filter.OnGyro(uncal_bias, t, out);
++			t += 4000;
++		}
++		if (filter.BiasInitialized()) {
++			std::fprintf(stderr, "Large bias locked too early before 500 ms\n");
++			return 4;
++		}
++		// Past 500 ms ultra-quiet rest, large offset locks cleanly.
++		for (int i = 0; i < 40; ++i) {
++			filter.OnAccelG(flat_1g);
++			filter.OnGyro(uncal_bias, t, out);
++			t += 4000;
++		}
++		if (!filter.BiasInitialized() || !Near(out[0], 0.0f, 1e-4f) ||
++		    !Near(out[1], 0.0f, 1e-4f) || !Near(out[2], 0.0f, 1e-4f)) {
++			std::fprintf(stderr, "Large bias did not lock cleanly: init=%d out=(%.3f,%.3f,%.3f)\n",
++			             filter.BiasInitialized(), out[0], out[1], out[2]);
++			return 5;
++		}
++	}
++
++	// 3. Genuine turning/shaking must NOT corrupt zero-bias calibration.
++	{
++		PadMotionFilter filter;
++		filter.ResetAll();
++		uint64_t              t = 100000;
++		PadMotionFilter::Vec3 out {};
++		for (int i = 0; i < 200; ++i) {
++			// Rotating pitch changes gravity Z while gyro stays at 0.20 rad/s.
++			const float theta = static_cast<float>(i) * 0.0008f;
++			filter.OnAccelG({0.0f, std::cos(theta), std::sin(theta)});
++			filter.OnGyro({0.20f, 0.0f, 0.0f}, t, out);
++			t += 4000;
++		}
++		if (filter.BiasInitialized() || !Near(out[0], 0.20f, 1e-4f)) {
++			std::fprintf(stderr, "Real turn leaked into bias: init=%d out.x=%.4f bias.x=%.4f\n",
++			             filter.BiasInitialized(), out[0], filter.Bias()[0]);
++			return 6;
++		}
++
++		// High-accel shake also aborts calibration.
++		for (int i = 0; i < 200; ++i) {
++			filter.OnAccelG({0.0f, 1.8f, 0.0f});
++			filter.OnGyro({0.10f, 0.0f, 0.0f}, t, out);
++			t += 4000;
++		}
++		if (filter.BiasInitialized()) {
++			std::fprintf(stderr, "High-accel shake incorrectly calibrated bias\n");
++			return 7;
++		}
++	}
++
++	// 4. Burst accumulation prevents trailing rebound sample from spinning the host library backward.
++	{
++		PadMotionFilter filter;
++		filter.ResetAll();
++		uint64_t              t = 100000;
++		PadMotionFilter::Vec3 out {};
++		filter.OnAccelG({0.0f, 1.0f, 0.0f});
++		filter.OnGyro({0.0f, 0.0f, 0.0f}, t, out);
++		filter.ConsumeRelaySample();
++
++		// 16 ms burst: 3 samples at +4.0 rad/s (+0.048 rad), 1 rebound sample at -2.0 rad/s (-0.008 rad).
++		// Net angle = +0.040 rad. Over a 16 ms relay step, average rate must be +2.5 rad/s (not -2.0!).
++		const float rates[4] = {4.0f, 4.0f, 4.0f, -2.0f};
++		for (float r: rates) {
++			t += 4000;
++			filter.OnAccelG({0.0f, 1.0f, 0.0f});
++			filter.OnGyro({r, 0.0f, 0.0f}, t, out);
++		}
++		PadMotionFilter::Vec3 avg_accel {};
++		PadMotionFilter::Vec3 relay_gyro {};
++		filter.PeekRelaySample(0.016f, avg_accel, relay_gyro);
++		if (!(relay_gyro[0] > 2.4f) || !Near(relay_gyro[0], 2.5f, 0.05f)) {
++			std::fprintf(stderr, "Burst accumulation wrong sign/magnitude: gyro.x=%.4f\n", relay_gyro[0]);
++			return 8;
++		}
++
++		// Multi-axis burst preserves combined 3D quaternion rotation accurately.
++		filter.ConsumeRelaySample();
++		PadMotionFilter::Quat expected {0.0f, 0.0f, 0.0f, 1.0f};
++		const PadMotionFilter::Vec3 steps[3] = {
++		    {3.0f, -1.5f, 2.0f},
++		    {1.0f, 2.5f, -0.5f},
++		    {0.5f, 1.0f, 3.0f},
++		};
++		for (const auto& s: steps) {
++			t += 4000;
++			filter.OnAccelG({0.0f, 1.0f, 0.0f});
++			filter.OnGyro(s, t, out);
++			expected = QuatMul(expected, ExpBodyRate(s, 0.004f));
++		}
++		filter.PeekRelaySample(0.012f, avg_accel, relay_gyro);
++		const auto integrated = ExpBodyRate(relay_gyro, 0.012f);
++		for (int i = 0; i < 4; ++i) {
++			if (!Near(integrated[i], expected[i], 1e-3f)) {
++				std::fprintf(stderr, "3D quaternion relay integration mismatch[%d]: got=%.5f want=%.5f\n",
++				             i, integrated[i], expected[i]);
++				return 9;
++			}
++		}
++		// Unconsumed peek retains delta; ConsumeRelaySample clears it.
++		PadMotionFilter::Vec3 peek_again {};
++		filter.PeekRelaySample(0.012f, avg_accel, peek_again);
++		if (!Near(peek_again[0], relay_gyro[0], 1e-5f)) {
++			std::fprintf(stderr, "Peek mutated relay delta unexpectedly\n");
++			return 10;
++		}
++		filter.ConsumeRelaySample();
++		filter.PeekRelaySample(0.004f, avg_accel, peek_again);
++		if (!Near(peek_again[0], 0.0f, 1e-6f) || !Near(peek_again[1], 0.0f, 1e-6f) ||
++		    !Near(peek_again[2], 0.0f, 1e-6f)) {
++			std::fprintf(stderr, "ConsumeRelaySample did not clear delta\n");
++			return 11;
++		}
++	}
++
++	// 5. Non-finite samples are safely rejected.
++	{
++		PadMotionFilter filter;
++		filter.ResetAll();
++		PadMotionFilter::Vec3 out {1.0f, 2.0f, 3.0f};
++		const float           nan = std::nanf("");
++		if (filter.OnAccelG({nan, 1.0f, 0.0f}) || filter.OnGyro({0.0f, nan, 0.0f}, 1000, out)) {
++			std::fprintf(stderr, "NaN sample was not rejected\n");
++			return 12;
++		}
++	}
++
++	std::puts("PadMotionTests: DualSense bias calibration, deadband, and burst integration passed");
++	return 0;
++}
 diff --git a/tests/ResourceTrackingTests.cpp b/tests/ResourceTrackingTests.cpp
 index d6f14b46..1d45cf08 100644
 --- a/tests/ResourceTrackingTests.cpp

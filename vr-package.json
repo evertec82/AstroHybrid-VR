@@ -1,5 +1,5 @@
 {
-    "version":  "0.1.17",
+    "version":  "0.1.18",
     "base_runtime":  "AstroHybrid 1.2.1",
     "game":  {
                  "title_id":  "PPSA21567",
@@ -821,11 +821,11 @@
                     },
                     {
                         "path":  "Build/HeadsetProjectionPreview/kyty_gpu.dll",
-                        "sha256":  "8662a7aeb5d9001d590e602e84f3a9a03ddbd8e7617c2dda4b1e77c190afad44"
+                        "sha256":  "b761395ec155919f02b0f361f2d999ec652c576860f0add49675d42db700aef4"
                     },
                     {
                         "path":  "Build/HeadsetProjectionPreview/kyty_gpu.dlss.dll",
-                        "sha256":  "8662a7aeb5d9001d590e602e84f3a9a03ddbd8e7617c2dda4b1e77c190afad44"
+                        "sha256":  "b761395ec155919f02b0f361f2d999ec652c576860f0add49675d42db700aef4"
                     },
                     {
                         "path":  "Build/RunHybrid/assets/cursors/drawing.png",
@@ -1005,7 +1005,7 @@
                     },
                     {
                         "path":  "README.md",
-                        "sha256":  "52bee1a69139135a63bffeb84e0a324a486db9fbf82636d725f9cf93b22aa202"
+                        "sha256":  "454f1a75e85b453322aecb4a6cb723087219638846ef57b4f6daf1ed17ec8608"
                     },
                     {
                         "path":  "VR-support/libSceVideoOut.prx",
