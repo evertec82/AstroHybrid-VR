@@ -64,6 +64,7 @@ function Read-Settings {
     $settings.TiltStrength=100
     $settings.TiltToggle=$false
     $settings.DualSenseSpeaker=$true
+    $settings.PerformanceShadows=$lowVram
     if (Test-Path -LiteralPath $SettingsFile) {
         $saved = Get-Content -LiteralPath $SettingsFile -Raw | ConvertFrom-Json
         foreach ($key in @($settings.Keys)) {
@@ -78,7 +79,7 @@ function Read-Settings {
     if ($settings.FlowResolution -notin @(25,50,75,100)) { throw 'Unsupported flow resolution.' }
     if ($settings.TriggerStrength -lt 0 -or $settings.TriggerStrength -gt 100 -or
         $settings.TiltStrength -lt 25 -or $settings.TiltStrength -gt 200) { throw 'Invalid controller strength.' }
-    foreach ($key in @('DlssSuperResolution','FrameGeneration','Overlay','VerboseLogging','SkipIntro','TiltToggle','DualSenseSpeaker')) {
+    foreach ($key in @('DlssSuperResolution','FrameGeneration','Overlay','VerboseLogging','SkipIntro','TiltToggle','DualSenseSpeaker','PerformanceShadows')) {
         if ($settings[$key] -isnot [bool]) { throw "Invalid boolean setting: $key" }
     }
     return $settings
@@ -238,6 +239,11 @@ function Use-LargeEyeTargets($width,$sr,$mode) {
     return $width -ge 3520 -or ($width -eq 3200 -and $sr -and $mode -ne 'DLAA')
 }
 function Start-Game($settings) {
+    foreach ($bat in @('Play AstroHybrid VR.bat','Run-AstroHybrid.bat')) {
+        if (!(Test-Path -LiteralPath (Join-Path $root $bat))) {
+            throw "Required launcher script is missing: $bat. Re-extract the AstroHybrid VR package into this folder."
+        }
+    }
     Apply-Settings $settings
     $start=New-Object Diagnostics.ProcessStartInfo
     $start.FileName=$env:ComSpec
@@ -296,6 +302,9 @@ function Start-Game($settings) {
         if (!$environment.ContainsKey($entry.Key)) { $environment[$entry.Key]=$entry.Value }
     }
     $environment['ASTROHYBRID_SKIP_INTRO']="$([int]$settings.SkipIntro)"
+    if ($settings.PerformanceShadows -and !$environment.ContainsKey('KYTY_VR_SHADOW_CULL_SCALE')) {
+        $environment['KYTY_VR_SHADOW_CULL_SCALE']='0.75'
+    }
     $large=Use-LargeEyeTargets $settings.ResolutionWidth $settings.DlssSuperResolution $settings.DlssMode
     $environment['ASTROHYBRID_VR_LARGE_TARGETS']=[string][int]$large
     if ($large) {
@@ -426,7 +435,9 @@ $overlay.SetBounds(25,351,300,27); $form.Controls.Add($overlay)
 $logging=New-Object Windows.Forms.CheckBox; $logging.Text='Detailed diagnostics (may reduce performance)'; $logging.Checked=$settings.VerboseLogging
 $logging.SetBounds(25,380,500,27); $form.Controls.Add($logging)
 $skip=New-Object Windows.Forms.CheckBox; $skip.Text='Skip intro'; $skip.Checked=$settings.SkipIntro
-$skip.SetBounds(25,409,300,27); $form.Controls.Add($skip)
+$skip.SetBounds(25,409,170,27); $form.Controls.Add($skip)
+$perfShadows=New-Object Windows.Forms.CheckBox; $perfShadows.Text='Performance shadow culling (8-12 GB GPUs)'; $perfShadows.Checked=$settings.PerformanceShadows
+$perfShadows.SetBounds(205,409,335,27); $form.Controls.Add($perfShadows)
 $updateChoices={ $multiplier.Enabled=$generation.Checked; $quality.Enabled=$generation.Checked; $flow.Enabled=$generation.Checked; $overlay.Enabled=$generation.Checked }
 $generation.Add_CheckedChanged($updateChoices); & $updateChoices
 $dlss=New-Object Windows.Forms.CheckBox; $dlss.Text='DLSS Super Resolution (RTX, experimental)'; $dlss.Checked=$settings.DlssSuperResolution
@@ -438,7 +449,7 @@ $dlss.Add_CheckedChanged($showResolutionHint)
 $dlssMode.Add_SelectedIndexChanged($showResolutionHint)
 $generation.Add_CheckedChanged($showResolutionHint)
 function Get-Selections {
-    return [ordered]@{DlssSuperResolution=$dlss.Checked; DlssMode=[string]$dlssMode.SelectedItem; ResolutionWidth=[int]($resolution.SelectedItem -replace ' pixels',''); FrameGeneration=$generation.Checked; Multiplier=[int]($multiplier.SelectedItem -replace 'x',''); FlowQuality=[string]$quality.SelectedItem; FlowResolution=[int]($flow.SelectedItem -replace '%',''); Overlay=$overlay.Checked; VerboseLogging=$logging.Checked; SkipIntro=$skip.Checked; GpuAdapter=$settings.GpuAdapter; TriggerStrength=$settings.TriggerStrength; TiltStrength=$settings.TiltStrength; TiltToggle=$settings.TiltToggle; DualSenseSpeaker=$settings.DualSenseSpeaker}
+    return [ordered]@{DlssSuperResolution=$dlss.Checked; DlssMode=[string]$dlssMode.SelectedItem; ResolutionWidth=[int]($resolution.SelectedItem -replace ' pixels',''); FrameGeneration=$generation.Checked; Multiplier=[int]($multiplier.SelectedItem -replace 'x',''); FlowQuality=[string]$quality.SelectedItem; FlowResolution=[int]($flow.SelectedItem -replace '%',''); Overlay=$overlay.Checked; VerboseLogging=$logging.Checked; SkipIntro=$skip.Checked; PerformanceShadows=$perfShadows.Checked; GpuAdapter=$settings.GpuAdapter; TriggerStrength=$settings.TriggerStrength; TiltStrength=$settings.TiltStrength; TiltToggle=$settings.TiltToggle; DualSenseSpeaker=$settings.DualSenseSpeaker}
 }
 $devices=New-Object Windows.Forms.Button; $devices.Text='GPU / Controller'; $devices.SetBounds(25,510,154,33); $form.Controls.Add($devices)
 $devices.Add_Click({

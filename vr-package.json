@@ -1,5 +1,5 @@
 {
-    "version":  "0.2.00",
+    "version":  "0.2.01",
     "base_runtime":  "AstroHybrid 1.2.1",
     "game":  {
                  "title_id":  "PPSA21567",
@@ -105,7 +105,7 @@
     "payload":  [
                     {
                         "path":  "AstroHybrid VR Launcher.ps1",
-                        "sha256":  "7256a9ffdb7ebc7f01dad5ec1c54ba2c2366655dcce71d07936d521fcbf239a1"
+                        "sha256":  "b537d17cb68e189e7acad4091d77efbb3ad45c7d74c6bed36d98e3589e2ddc0a"
                     },
                     {
                         "path":  "Build/FrameGeneration/BUILD_PROVENANCE.json",
