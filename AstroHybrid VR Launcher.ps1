@@ -2,10 +2,10 @@ param([switch]$ValidateOnly, [switch]$ApplyOnly, [switch]$PreviewOnly, [string]$
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 if (!$SettingsFile) { $SettingsFile = Join-Path $root 'vr-launcher-settings.json' }
-$widths = @(2048, 2560, 3200, 3520, 4512, 5184, 6000)
+$widths = @(1600, 1792, 2048, 2560, 3200, 3520, 4512, 5184, 6000)
 $dlssModes = @('Performance','Balanced','Quality','DLAA')
 
-function Get-GpuAdapterVramBytes([string]$adapterName) {
+function Get-SelectedGpuInfo([string]$adapterName) {
     $candidates = @()
     $regPath = 'HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
     if (Test-Path -LiteralPath $regPath) {
@@ -35,22 +35,30 @@ function Get-GpuAdapterVramBytes([string]$adapterName) {
             }
         }
     }
-    if ($candidates.Count -eq 0) { return 0L }
+    if ($candidates.Count -eq 0) { return [pscustomobject]@{ Name = ''; Bytes = 0L } }
     if ($adapterName -and $adapterName -ne 'Automatic') {
         $exact = @($candidates | Where-Object { $_.Name -ieq $adapterName -or $_.Name -like "*$adapterName*" -or $adapterName -like "*$($_.Name)*" })
-        if ($exact.Count -gt 0) { return [int64]($exact | Measure-Object -Property Bytes -Maximum).Maximum }
+        if ($exact.Count -gt 0) {
+            return $exact | Sort-Object -Property Bytes -Descending | Select-Object -First 1
+        }
+        return [pscustomobject]@{ Name = $adapterName; Bytes = 0L }
     }
     $physical = @($candidates | Where-Object { $_.Name -notmatch 'Virtual Desktop|Parsec|Meta Virtual|LuminonCore|Basic Render' })
     $pool = if ($physical.Count -gt 0) { $physical } else { $candidates }
-    return [int64]($pool | Measure-Object -Property Bytes -Maximum).Maximum
+    return $pool | Sort-Object -Property Bytes -Descending | Select-Object -First 1
+}
+function Get-GpuAdapterVramBytes([string]$adapterName) {
+    return [int64](Get-SelectedGpuInfo $adapterName).Bytes
 }
 function Read-Settings {
     $vramBytes = Get-GpuAdapterVramBytes 'Automatic'
+    $lowVram = ($vramBytes -gt 0 -and $vramBytes -lt 15032385536)
     $constrained = ($vramBytes -gt 0 -and $vramBytes -lt 21474836480)
     $hasRtx = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'RTX' }).Count -gt 0
-    $defaultWidth = if ($constrained) { if ($hasRtx) { 3200 } else { 2560 } } else { 3520 }
+    $defaultWidth = if ($lowVram) { if ($hasRtx) { 2048 } else { 1792 } } elseif ($constrained) { if ($hasRtx) { 3200 } else { 2560 } } else { 3520 }
     $defaultDlss = $constrained -and $hasRtx
-    $settings = [ordered]@{ ResolutionWidth=$defaultWidth; DlssSuperResolution=$defaultDlss; DlssMode='Quality'; FrameGeneration=$true; Multiplier=2; FlowQuality='Medium'; FlowResolution=25; Overlay=$false; VerboseLogging=$false; SkipIntro=$false }
+    $defaultDlssMode = if ($lowVram) { 'Balanced' } else { 'Quality' }
+    $settings = [ordered]@{ ResolutionWidth=$defaultWidth; DlssSuperResolution=$defaultDlss; DlssMode=$defaultDlssMode; FrameGeneration=$true; Multiplier=2; FlowQuality='Medium'; FlowResolution=25; Overlay=$false; VerboseLogging=$false; SkipIntro=$false }
     $settings.GpuAdapter='Automatic'
     $settings.TriggerStrength=100
     $settings.TiltStrength=100
@@ -265,7 +273,12 @@ function Start-Game($settings) {
     $environment['ASTROHYBRID_VR_HEADSET_PROJECTION']='1'
     $environment['KYTY_VR_EYE_WIDTH']="$($settings.ResolutionWidth)"
     $environment['KYTY_VR_OUTPUT_PIXELS']='6.5'
-    $vramBytes = Get-GpuAdapterVramBytes $settings.GpuAdapter
+    $gpuInfo = Get-SelectedGpuInfo $settings.GpuAdapter
+    $vramBytes = [int64]$gpuInfo.Bytes
+    if (!$environment.ContainsKey('KYTY_SUBMIT_WAIT_BEFORE_SIGNAL')) {
+        # Upstream #369: async semaphore wait avoids RTX 50 HAGS freeze; keep sync path on AMD.
+        $environment['KYTY_SUBMIT_WAIT_BEFORE_SIGNAL'] = if ($gpuInfo.Name -match '\bAMD\b|Radeon') { '1' } else { '0' }
+    }
     $constrainedVram = ($vramBytes -gt 0 -and $vramBytes -lt 21474836480)
     $budgetCapMb = if ($constrainedVram) {
         $vramMb = [Math]::Floor($vramBytes / 1MB)
@@ -312,11 +325,12 @@ function Start-Game($settings) {
     if ($constrainedVram) {
         # 16 GB and smaller GPUs need host staging/stream rings, real compositor headroom, and steady
         # level/pressure eviction without thrashing active scene textures on quick head turns.
+        $lowVram = ($vramBytes -gt 0 -and $vramBytes -lt 15032385536)
         $environment['KYTY_VRAM_GC_BUDGET']='1'
-        $environment['KYTY_VRAM_IDLE_FRAMES']='120'
-        $environment['KYTY_VRAM_PRESSURE_FRAMES']='16'
-        $environment['KYTY_VRAM_IDLE_BUFFER_FRAMES']='240'
-        $environment['KYTY_VRAM_PRESSURE_BUFFER_FRAMES']='24'
+        $environment['KYTY_VRAM_IDLE_FRAMES']=if ($lowVram) { '60' } else { '120' }
+        $environment['KYTY_VRAM_PRESSURE_FRAMES']=if ($lowVram) { '8' } else { '16' }
+        $environment['KYTY_VRAM_IDLE_BUFFER_FRAMES']=if ($lowVram) { '120' } else { '240' }
+        $environment['KYTY_VRAM_PRESSURE_BUFFER_FRAMES']=if ($lowVram) { '12' } else { '24' }
         $environment['KYTY_NATIVE_IMAGE_POOL_MB']='16'
         $environment['KYTY_NATIVE_IMAGE_POOL_IDLE_MS']='1000'
         $environment['KYTY_TILER_SCRATCH_POOL_MB']='16'
@@ -380,7 +394,8 @@ $showResolutionHint={
     $width=[int]($resolution.SelectedItem -replace ' pixels','')
     $issue=Get-ResolutionIssue $width $dlss.Checked $dlssMode.SelectedItem
     $vramBytes = Get-GpuAdapterVramBytes $settings.GpuAdapter
-    $vramWarning = ($vramBytes -gt 0 -and $vramBytes -lt 21474836480) -and (($width -ge 3520 -and (!$dlss.Checked -or $dlssMode.SelectedItem -eq 'DLAA')) -or $width -ge 4512)
+    $lowVram = ($vramBytes -gt 0 -and $vramBytes -lt 15032385536)
+    $vramWarning = (($vramBytes -gt 0 -and $vramBytes -lt 21474836480) -and (($width -ge 3520 -and (!$dlss.Checked -or $dlssMode.SelectedItem -eq 'DLAA')) -or $width -ge 4512)) -or ($lowVram -and (($width -ge 2560 -and (!$dlss.Checked -or $dlssMode.SelectedItem -eq 'DLAA')) -or $width -ge 3200))
     if ($issue) {
         $hint.ForeColor=[Drawing.Color]::Firebrick
         $hint.Text=$issue
