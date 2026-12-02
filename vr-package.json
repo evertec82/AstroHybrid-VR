@@ -1,5 +1,5 @@
 {
-    "version":  "0.2.01",
+    "version":  "0.2.02",
     "base_runtime":  "AstroHybrid 1.2.1",
     "game":  {
                  "title_id":  "PPSA21567",
@@ -821,11 +821,11 @@
                     },
                     {
                         "path":  "Build/HeadsetProjectionPreview/kyty_gpu.dll",
-                        "sha256":  "2e124c70bc4b3bec0d2958f399f5b045229d0ee647c7b39b4b5bc043e8cb99fe"
+                        "sha256":  "19c8920002807fdb5fbab215b4c9b02525d09a19bb9839165f0c8427e88c44ad"
                     },
                     {
                         "path":  "Build/HeadsetProjectionPreview/kyty_gpu.dlss.dll",
-                        "sha256":  "2e124c70bc4b3bec0d2958f399f5b045229d0ee647c7b39b4b5bc043e8cb99fe"
+                        "sha256":  "19c8920002807fdb5fbab215b4c9b02525d09a19bb9839165f0c8427e88c44ad"
                     },
                     {
                         "path":  "Build/RunHybrid/assets/cursors/drawing.png",
@@ -1001,7 +1001,7 @@
                     },
                     {
                         "path":  "Play AstroHybrid VR.bat",
-                        "sha256":  "ccc4ad8a0fe882a7f7eb4079453c8b9c7627e2b350fa95a0a838ab826a0fb56b"
+                        "sha256":  "a170f2641b5c1a88d6e2a13e6b5de82be89ab9123bd7777750e07821ce9d5a3f"
                     },
                     {
                         "path":  "README.md",
