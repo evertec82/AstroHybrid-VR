@@ -61,9 +61,12 @@ function Read-Settings {
     $settings = [ordered]@{ ResolutionWidth=$defaultWidth; DlssSuperResolution=$defaultDlss; DlssMode=$defaultDlssMode; FrameGeneration=$true; Multiplier=2; FlowQuality='Medium'; FlowResolution=25; Overlay=$false; VerboseLogging=$false; SkipIntro=$false }
     $settings.GpuAdapter='Automatic'
     $settings.TriggerStrength=100
+    $settings.RumbleScale=100
     $settings.TiltStrength=100
     $settings.TiltToggle=$false
+    $settings.MotionControls=$true
     $settings.DualSenseSpeaker=$true
+    $settings.DualSenseSpeakerVolume=100
     $settings.PerformanceShadows=$lowVram
     if (Test-Path -LiteralPath $SettingsFile) {
         $saved = Get-Content -LiteralPath $SettingsFile -Raw | ConvertFrom-Json
@@ -78,8 +81,10 @@ function Read-Settings {
     if ($settings.FlowQuality -notin @('Fast','Medium','Quality')) { throw 'Unsupported flow quality.' }
     if ($settings.FlowResolution -notin @(25,50,75,100)) { throw 'Unsupported flow resolution.' }
     if ($settings.TriggerStrength -lt 0 -or $settings.TriggerStrength -gt 100 -or
-        $settings.TiltStrength -lt 25 -or $settings.TiltStrength -gt 200) { throw 'Invalid controller strength.' }
-    foreach ($key in @('DlssSuperResolution','FrameGeneration','Overlay','VerboseLogging','SkipIntro','TiltToggle','DualSenseSpeaker','PerformanceShadows')) {
+        $settings.RumbleScale -lt 0 -or $settings.RumbleScale -gt 200 -or
+        $settings.TiltStrength -lt 25 -or $settings.TiltStrength -gt 200 -or
+        $settings.DualSenseSpeakerVolume -lt 0 -or $settings.DualSenseSpeakerVolume -gt 100) { throw 'Invalid controller strength.' }
+    foreach ($key in @('DlssSuperResolution','FrameGeneration','Overlay','VerboseLogging','SkipIntro','TiltToggle','MotionControls','DualSenseSpeaker','PerformanceShadows')) {
         if ($settings[$key] -isnot [bool]) { throw "Invalid boolean setting: $key" }
     }
     return $settings
@@ -261,12 +266,15 @@ function Start-Game($settings) {
     $environment['ASTROHYBRID_EXE']=(Game-Executable $settings)
     if ($settings.GpuAdapter -ne 'Automatic') {
         $name=$settings.GpuAdapter
-        $token=[regex]::Match($name,'(?:RTX|GTX)\s*\d{3,4}(?:\s*(?:Ti|SUPER))?|Arc\s*[AB]?\d{3}|(?:UHD|Iris(?:\s*Xe)?|HD)\s*Graphics(?:\s*\d{3})?|RX\s*\d{4}(?:\s*XT)?','IgnoreCase')
+        $token=[regex]::Match($name,'(?:RTX\s*(?:PRO\s*|A)?|GTX\s*)\d{3,4}(?:\s*(?:Ti|SUPER|Ada))?|Arc\s*[AB]?\d{3}|(?:UHD|Iris(?:\s*Xe)?|HD)\s*Graphics(?:\s*\d{3})?|RX\s*\d{4}(?:\s*XT)?','IgnoreCase')
         $environment['ANYPS5_GPU']=if ($token.Success) { $token.Value } else { $name }
     }
     $environment['ASTROHYBRID_TRIGGER_STRENGTH']=[string]$settings.TriggerStrength
+    $environment['ASTROHYBRID_RUMBLE_SCALE']=[string]$settings.RumbleScale
     $environment['ASTROHYBRID_TILT_STRENGTH']=[string]$settings.TiltStrength
     $environment['ASTROHYBRID_TILT_TOGGLE']=[string][int]$settings.TiltToggle
+    $environment['ASTROHYBRID_PAD_MOTION']=[string][int]$settings.MotionControls
+    $environment['ASTROHYBRID_DS_SPEAKER_VOLUME']=[string]$settings.DualSenseSpeakerVolume
     if (!$settings.DualSenseSpeaker) {
         $environment['ASTROHYBRID_DS_SPEAKER']='0'
         $environment['ASTROHYBRID_DS_WIRELESS_SPEAKER']='0'
@@ -449,12 +457,12 @@ $dlss.Add_CheckedChanged($showResolutionHint)
 $dlssMode.Add_SelectedIndexChanged($showResolutionHint)
 $generation.Add_CheckedChanged($showResolutionHint)
 function Get-Selections {
-    return [ordered]@{DlssSuperResolution=$dlss.Checked; DlssMode=[string]$dlssMode.SelectedItem; ResolutionWidth=[int]($resolution.SelectedItem -replace ' pixels',''); FrameGeneration=$generation.Checked; Multiplier=[int]($multiplier.SelectedItem -replace 'x',''); FlowQuality=[string]$quality.SelectedItem; FlowResolution=[int]($flow.SelectedItem -replace '%',''); Overlay=$overlay.Checked; VerboseLogging=$logging.Checked; SkipIntro=$skip.Checked; PerformanceShadows=$perfShadows.Checked; GpuAdapter=$settings.GpuAdapter; TriggerStrength=$settings.TriggerStrength; TiltStrength=$settings.TiltStrength; TiltToggle=$settings.TiltToggle; DualSenseSpeaker=$settings.DualSenseSpeaker}
+    return [ordered]@{DlssSuperResolution=$dlss.Checked; DlssMode=[string]$dlssMode.SelectedItem; ResolutionWidth=[int]($resolution.SelectedItem -replace ' pixels',''); FrameGeneration=$generation.Checked; Multiplier=[int]($multiplier.SelectedItem -replace 'x',''); FlowQuality=[string]$quality.SelectedItem; FlowResolution=[int]($flow.SelectedItem -replace '%',''); Overlay=$overlay.Checked; VerboseLogging=$logging.Checked; SkipIntro=$skip.Checked; PerformanceShadows=$perfShadows.Checked; GpuAdapter=$settings.GpuAdapter; TriggerStrength=$settings.TriggerStrength; RumbleScale=$settings.RumbleScale; TiltStrength=$settings.TiltStrength; TiltToggle=$settings.TiltToggle; MotionControls=$settings.MotionControls; DualSenseSpeaker=$settings.DualSenseSpeaker; DualSenseSpeakerVolume=$settings.DualSenseSpeakerVolume}
 }
 $devices=New-Object Windows.Forms.Button; $devices.Text='GPU / Controller'; $devices.SetBounds(25,510,154,33); $form.Controls.Add($devices)
 $devices.Add_Click({
     $dialog=New-Object Windows.Forms.Form
-    $dialog.Text='GPU and controller'; $dialog.ClientSize=New-Object Drawing.Size(560,270)
+    $dialog.Text='GPU and controller'; $dialog.ClientSize=New-Object Drawing.Size(560,395)
     $dialog.StartPosition='CenterParent'; $dialog.FormBorderStyle='FixedDialog'
     $dialog.MinimizeBox=$false; $dialog.MaximizeBox=$false
     $dialog.Font=$form.Font
@@ -463,13 +471,20 @@ $devices.Add_Click({
     if ($settings.GpuAdapter -notin $adapters) { $adapters+=$settings.GpuAdapter }
     $gpu=Add-Choice 'Graphics adapter' 16 $adapters $settings.GpuAdapter $dialog
     $trigger=Add-Choice 'Adaptive trigger strength (%)' 58 (@(0,25,50,100,$settings.TriggerStrength) | Sort-Object -Unique) $settings.TriggerStrength $dialog
-    $tilt=Add-Choice 'Right-stick tilt strength (%)' 100 (@(25,50,75,100,125,150,175,200,$settings.TiltStrength) | Sort-Object -Unique) $settings.TiltStrength $dialog
-    $toggle=New-Object Windows.Forms.CheckBox; $toggle.Text='Toggle right-stick tilt'; $toggle.Checked=$settings.TiltToggle; $toggle.SetBounds(25,148,225,30); $dialog.Controls.Add($toggle)
-    $speaker=New-Object Windows.Forms.CheckBox; $speaker.Text='DualSense speaker'; $speaker.Checked=$settings.DualSenseSpeaker; $speaker.SetBounds(260,148,250,30); $dialog.Controls.Add($speaker)
-    $ok=New-Object Windows.Forms.Button; $ok.Text='OK'; $ok.DialogResult='OK'; $ok.SetBounds(420,211,110,33); $dialog.Controls.Add($ok); $dialog.AcceptButton=$ok
+    $rumble=Add-Choice 'Rumble strength (%)' 100 (@(0,25,50,75,100,125,150,175,200,$settings.RumbleScale) | Sort-Object -Unique) $settings.RumbleScale $dialog
+    $tilt=Add-Choice 'Right-stick tilt strength (%)' 142 (@(25,50,75,100,125,150,175,200,$settings.TiltStrength) | Sort-Object -Unique) $settings.TiltStrength $dialog
+    $speakerVol=Add-Choice 'DualSense speaker volume (%)' 184 (@(0,10,20,30,40,50,60,70,80,90,100,$settings.DualSenseSpeakerVolume) | Sort-Object -Unique) $settings.DualSenseSpeakerVolume $dialog
+    $toggle=New-Object Windows.Forms.CheckBox; $toggle.Text='Toggle right-stick tilt'; $toggle.Checked=$settings.TiltToggle; $toggle.SetBounds(25,232,225,30); $dialog.Controls.Add($toggle)
+    $motion=New-Object Windows.Forms.CheckBox; $motion.Text='Motion controls (gyro/accel)'; $motion.Checked=$settings.MotionControls; $motion.SetBounds(260,232,270,30); $dialog.Controls.Add($motion)
+    $speaker=New-Object Windows.Forms.CheckBox; $speaker.Text='DualSense speaker'; $speaker.Checked=$settings.DualSenseSpeaker; $speaker.SetBounds(25,268,225,30); $dialog.Controls.Add($speaker)
+    $speakerVol.Enabled=$speaker.Checked
+    $speaker.Add_CheckedChanged({ $speakerVol.Enabled=$speaker.Checked })
+    $ok=New-Object Windows.Forms.Button; $ok.Text='OK'; $ok.DialogResult='OK'; $ok.SetBounds(420,336,110,33); $dialog.Controls.Add($ok); $dialog.AcceptButton=$ok
     if ($dialog.ShowDialog($devices.FindForm()) -eq 'OK') {
         $settings.GpuAdapter=[string]$gpu.SelectedItem; $settings.TriggerStrength=[int]$trigger.SelectedItem
-        $settings.TiltStrength=[int]$tilt.SelectedItem; $settings.TiltToggle=$toggle.Checked; $settings.DualSenseSpeaker=$speaker.Checked
+        $settings.RumbleScale=[int]$rumble.SelectedItem; $settings.TiltStrength=[int]$tilt.SelectedItem
+        $settings.TiltToggle=$toggle.Checked; $settings.MotionControls=$motion.Checked
+        $settings.DualSenseSpeaker=$speaker.Checked; $settings.DualSenseSpeakerVolume=[int]$speakerVol.SelectedItem
     }
     $dialog.Dispose()
 })

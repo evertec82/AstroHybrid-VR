@@ -58,7 +58,7 @@ if not defined KYTY_CP_RECORDER_WAIT_SUBMIT set "KYTY_CP_RECORDER_WAIT_SUBMIT=1"
 if "%KYTY_CP_RECORDER%"=="1" if not defined KYTY_CP_BINDING_BATCH_PREFETCH set "KYTY_CP_BINDING_BATCH_PREFETCH=find"
 rem Cross-frame texture set reuse + 64K texture memo (fits in 9800X3D 96 MiB L3; 68.5% Sky Garden revalidation).
 if not defined KYTY_XFRAME_REUSE set "KYTY_XFRAME_REUSE=1"
-if not defined KYTY_XFRAME_REUSE_SLOTS set "KYTY_XFRAME_REUSE_SLOTS=16384"
+if not defined KYTY_XFRAME_REUSE_SLOTS set "KYTY_XFRAME_REUSE_SLOTS=32768"
 if not defined KYTY_TEXTURE_MEMO_SLOTS set "KYTY_TEXTURE_MEMO_SLOTS=65536"
 if not defined KYTY_CP_COMMIT set "KYTY_CP_COMMIT=all"
 if not defined KYTY_PIPELINE_SKIP set "KYTY_PIPELINE_SKIP=1"
