@@ -39,7 +39,7 @@ set "KYTY_OPENXR=1"
 set "KYTY_FLAT_CAMERA_VR=1"
 set "KYTY_FLAT_STEREO=1"
 set "KYTY_FLAT_STEREO_SAME_FRAME=1"
-set "KYTY_FLAT_STEREO_MIRROR=1"
+if not defined KYTY_FLAT_STEREO_MIRROR set "KYTY_FLAT_STEREO_MIRROR=0"
 if not defined KYTY_VR_OUTPUT_PIXELS set "KYTY_VR_OUTPUT_PIXELS=1"
 if not defined KYTY_VR_FOV_COVERAGE set "KYTY_VR_FOV_COVERAGE=1.35"
 rem Both eye binding plans are reset when speculative preparation slots are reused.
