@@ -42,81 +42,81 @@ function Set-LayoutContent($relPath,[scriptblock]$transform){
 foreach($file in 'prompt','holoboard','construction'){
     Set-LayoutContent "prein\save_data\$file.xml" {
         param($text)
-        Replace-LayoutText $text '<SafeFrameSize>+90.000 +90.000 +0.000</SafeFrameSize>' '<SafeFrameSize>520.000 300.000 +0.000</SafeFrameSize>'
+        Replace-LayoutText $text '<SafeFrameSize>+90.000 +90.000 +0.000</SafeFrameSize>' '<SafeFrameSize>660.000 370.000 +0.000</SafeFrameSize>'
     }
 }
 Set-LayoutContent 'prein\save_data\bot_counter.xml' {
     param($text)
-    Replace-LayoutText $text '<Pos>+15.900 +7.400 +0.000</Pos>' '<Pos>+10.000 +5.000 +0.000</Pos>'
+    Replace-LayoutText $text '<Pos>+15.900 +7.400 +0.000</Pos>' '<Pos>+7.500 +3.700 +0.000</Pos>'
 }
 Set-LayoutContent 'prein\levels\ui_coin_counter\level.lvx' {
     param($text)
-    $text=Move-Anchor $text '|ui_counter_coin' '11.6 9 0' '8.00 6 0'
-    Move-Anchor $text '|ui_counter_coin_batch' '14.1974 7.8 0' '10.0974 5.5 0'
+    $text=Move-Anchor $text '|ui_counter_coin' '11.6 9 0' '6.00 4.5 0'
+    Move-Anchor $text '|ui_counter_coin_batch' '14.1974 7.8 0' '7.60 4.1 0'
 }
 Set-LayoutContent 'prein\levels\ui_level_name_banner\level.lvx' {
     param($text)
-    Move-Anchor $text '|ui_level_name_banner_ui' '0 5.4 -0.05' '0 3.7 -0.05'
+    Move-Anchor $text '|ui_level_name_banner_ui' '0 5.4 -0.05' '0 2.9 -0.05'
 }
 Set-LayoutContent 'prein\levels\ui_world_map_level_selection\level.lvx' {
     param($text)
-    $text=Move-Anchor $text '|ui_counter_new|base1' '-16.51 -8.64 0' '-10.01 -5.64 0' -AllowChild
-    $text=Move-Anchor $text '|ui_counter_new|joint1' '-16.31 -9 0.1' '-9.81 -6 0.1' -AllowChild -AllowInheritedScene
-    $text=Move-Anchor $text '|ui_navigator2_in_galaxy' '18.6 -9.14 0' '10.8 -5.84 0'
-    $text=Move-Anchor $text '|ui_navigator2_in_speedrun' '18.6 -8.1 0' '10.8 -5.1 0'
-    Move-Anchor $text '|ui_navigator2_top_layer' '18.6 -8.1 0' '10.8 -5.1 0'
+    $text=Move-Anchor $text '|ui_counter_new|base1' '-16.51 -8.64 0' '-7.60 -4.20 0' -AllowChild
+    $text=Move-Anchor $text '|ui_counter_new|joint1' '-16.31 -9 0.1' '-7.40 -4.50 0.1' -AllowChild -AllowInheritedScene
+    $text=Move-Anchor $text '|ui_navigator2_in_galaxy' '18.6 -9.14 0' '8.0 -4.30 0'
+    $text=Move-Anchor $text '|ui_navigator2_in_speedrun' '18.6 -8.1 0' '8.0 -3.80 0'
+    Move-Anchor $text '|ui_navigator2_top_layer' '18.6 -8.1 0' '8.0 -3.80 0'
 }
 Set-LayoutContent 'prein\levels\ui_world_map_galaxy\level.lvx' {
     param($text)
-    Move-Anchor $text '|galaxy_info' '0 8.5 0' '0 5.6 0' -AllowInheritedScene
+    Move-Anchor $text '|galaxy_info' '0 8.5 0' '0 4.2 0' -AllowInheritedScene
 }
 foreach($scanLevel in 'ui_world_map_galaxy_scan','ui_world_map_galaxy_scan_dlc1'){
     Set-LayoutContent "prein\levels\$scanLevel\level.lvx" {
         param($text)
-        Move-Anchor $text '|galaxy_info1' '0 8.5 0' '0 5.6 0' -AllowInheritedScene
+        Move-Anchor $text '|galaxy_info1' '0 8.5 0' '0 4.2 0' -AllowInheritedScene
     }
 }
 Set-LayoutContent 'prein\levels\ui_hub\level.lvx' {
     param($text)
-    $text=Move-Anchor $text '|ui_counter_new|base2' '-16.51 -8.64 0' '-10.01 -5.64 0' -AllowChild
-    Move-Anchor $text '|ui_counter_new|joint2' '-16.31 -9 0.1' '-9.81 -6 0.1' -AllowChild -AllowInheritedScene
+    $text=Move-Anchor $text '|ui_counter_new|base2' '-16.51 -8.64 0' '-7.60 -4.20 0' -AllowChild
+    Move-Anchor $text '|ui_counter_new|joint2' '-16.31 -9 0.1' '-7.40 -4.50 0.1' -AllowChild -AllowInheritedScene
 }
 Set-LayoutContent 'prein\levels\ui_gyro_reset\level.lvx' {
     param($text)
-    Move-Anchor $text '|ui_gyro_reset|ui_navigator_gyro' '19.8 -9.45 0' '11.2 -5.95 0' -AllowChild
+    Move-Anchor $text '|ui_gyro_reset|ui_navigator_gyro' '19.8 -9.45 0' '8.2 -4.40 0' -AllowChild
 }
 Set-LayoutContent 'prein\levels\ui_camera_reset\level.lvx' {
     param($text)
-    Move-Anchor $text '|ui_camera_reset' '0.43 11.1 -0.0' '0.43 6.60 -0.0' -AllowInheritedScene
+    Move-Anchor $text '|ui_camera_reset' '0.43 11.1 -0.0' '0.43 4.80 -0.0' -AllowInheritedScene
 }
 Set-LayoutContent 'prein\levels\ui_bot_rescue\level.lvx' {
     param($text)
-    Move-Anchor $text '|bot_rescue_ui2|ui_navigators' '16.87 -7.95 0.0' '10.47 -5.25 0.0' -AllowChild -AllowInheritedScene
+    Move-Anchor $text '|bot_rescue_ui2|ui_navigators' '16.87 -7.95 0.0' '7.80 -3.90 0.0' -AllowChild -AllowInheritedScene
 }
 Set-LayoutContent 'prein\levels\ui_setting\level.lvx' {
     param($text)
-    Move-Anchor $text '|ui_navigator2' '17.46 -8.6 0' '10.46 -5.5 0'
+    Move-Anchor $text '|ui_navigator2' '17.46 -8.6 0' '7.80 -4.10 0'
 }
 foreach($pauseLevel in 'ui_pause_hub','ui_pause_simple'){
     Set-LayoutContent "prein\levels\$pauseLevel\level.lvx" {
         param($text)
-        $text=Move-Anchor $text '|ui_counter_bot|base1' '-16.51 -8.64 0' '-10.01 -5.64 0' -AllowChild
-        $text=Move-Anchor $text '|ui_counter_bot|joint1' '-16.31 -9 0.1' '-9.81 -6 0.1' -AllowChild -AllowInheritedScene
-        $text=Move-Anchor $text '|ui_counter_coin' '12.2 9 0' '8.4 6 0'
-        Move-Anchor $text '|ui_navigator2' '17.9 -7.9 0' '10.6 -5.2 0'
+        $text=Move-Anchor $text '|ui_counter_bot|base1' '-16.51 -8.64 0' '-7.60 -4.20 0' -AllowChild
+        $text=Move-Anchor $text '|ui_counter_bot|joint1' '-16.31 -9 0.1' '-7.40 -4.50 0.1' -AllowChild -AllowInheritedScene
+        $text=Move-Anchor $text '|ui_counter_coin' '12.2 9 0' '6.3 4.5 0'
+        Move-Anchor $text '|ui_navigator2' '17.9 -7.9 0' '7.9 -3.9 0'
     }
 }
 Set-LayoutContent 'prein\levels\ui_pause_next\level.lvx' {
     param($text)
-    $text=Move-Anchor $text '|ui_counter_bot|base1' '-16.51 -8.64 0' '-10.01 -5.64 0' -AllowChild
-    $text=Move-Anchor $text '|ui_counter_bot|joint1' '-16.31 -9 0.1' '-9.81 -6 0.1' -AllowChild -AllowInheritedScene
-    $text=Move-Anchor $text '|ui_counter_coin' '12.2 9 0' '8.4 6 0'
-    Move-Anchor $text '|ui_navigator2' '18.9 -6.8 0' '10.8 -4.8 0'
+    $text=Move-Anchor $text '|ui_counter_bot|base1' '-16.51 -8.64 0' '-7.60 -4.20 0' -AllowChild
+    $text=Move-Anchor $text '|ui_counter_bot|joint1' '-16.31 -9 0.1' '-7.40 -4.50 0.1' -AllowChild -AllowInheritedScene
+    $text=Move-Anchor $text '|ui_counter_coin' '12.2 9 0' '6.3 4.5 0'
+    Move-Anchor $text '|ui_navigator2' '18.9 -6.8 0' '8.0 -3.6 0'
 }
 foreach($unlockLevel in 'ui_gatcha','ui_preinbot_unlock','ui_special_character_unlock'){
     Set-LayoutContent "prein\levels\$unlockLevel\level.lvx" {
         param($text)
-        Move-Anchor $text '|navigator' '16.87 -8.2 0' '10.47 -5.3 0' -AllowInheritedScene
+        Move-Anchor $text '|navigator' '16.87 -8.2 0' '7.80 -3.95 0' -AllowInheritedScene
     }
 }
 if($saved){

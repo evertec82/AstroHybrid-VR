@@ -1,5 +1,5 @@
 {
-    "version":  "0.2.05",
+    "version":  "0.2.06",
     "base_runtime":  "AstroHybrid 1.2.1",
     "game":  {
                  "title_id":  "PPSA21567",
@@ -813,7 +813,7 @@
                     },
                     {
                         "path":  "Build/HeadsetProjectionPreview/kyty_gpu.construction.dlss.dll",
-                        "sha256":  "c42f7ecee9ec94d77014f1773f39f22b588b450a4d62cdd6ddba9f3c5afc2daf"
+                        "sha256":  "e512ac0e1c3fe3be72e10434ca87add37744e0e28b5fae14b6552d24a9adca07"
                     },
                     {
                         "path":  "Build/HeadsetProjectionPreview/kyty_gpu.diagnostics.dll",
@@ -821,11 +821,11 @@
                     },
                     {
                         "path":  "Build/HeadsetProjectionPreview/kyty_gpu.dll",
-                        "sha256":  "c42f7ecee9ec94d77014f1773f39f22b588b450a4d62cdd6ddba9f3c5afc2daf"
+                        "sha256":  "e512ac0e1c3fe3be72e10434ca87add37744e0e28b5fae14b6552d24a9adca07"
                     },
                     {
                         "path":  "Build/HeadsetProjectionPreview/kyty_gpu.dlss.dll",
-                        "sha256":  "c42f7ecee9ec94d77014f1773f39f22b588b450a4d62cdd6ddba9f3c5afc2daf"
+                        "sha256":  "e512ac0e1c3fe3be72e10434ca87add37744e0e28b5fae14b6552d24a9adca07"
                     },
                     {
                         "path":  "Build/RunHybrid/assets/cursors/drawing.png",
@@ -985,7 +985,7 @@
                     },
                     {
                         "path":  "Install-HudLayout.ps1",
-                        "sha256":  "c75f87780abbc18f1b4ceb9f2ebb2a8661090edffa012b00b755123db74fa889"
+                        "sha256":  "eeee1a6fd760ac58fc172846f82c3d3d3f1cb356a9164585e11ab04edd172f02"
                     },
                     {
                         "path":  "Install-VR.ps1",
