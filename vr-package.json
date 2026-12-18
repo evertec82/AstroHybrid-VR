@@ -1,5 +1,5 @@
 {
-    "version":  "0.2.06",
+    "version":  "0.2.07",
     "base_runtime":  "AstroHybrid 1.2.1",
     "game":  {
                  "title_id":  "PPSA21567",
@@ -813,7 +813,7 @@
                     },
                     {
                         "path":  "Build/HeadsetProjectionPreview/kyty_gpu.construction.dlss.dll",
-                        "sha256":  "e512ac0e1c3fe3be72e10434ca87add37744e0e28b5fae14b6552d24a9adca07"
+                        "sha256":  "ea2d963dc5afeab2ebef83d9b7d6bfe5ffff261625d0d485f917f0eeb42daa49"
                     },
                     {
                         "path":  "Build/HeadsetProjectionPreview/kyty_gpu.diagnostics.dll",
@@ -821,11 +821,11 @@
                     },
                     {
                         "path":  "Build/HeadsetProjectionPreview/kyty_gpu.dll",
-                        "sha256":  "e512ac0e1c3fe3be72e10434ca87add37744e0e28b5fae14b6552d24a9adca07"
+                        "sha256":  "ea2d963dc5afeab2ebef83d9b7d6bfe5ffff261625d0d485f917f0eeb42daa49"
                     },
                     {
                         "path":  "Build/HeadsetProjectionPreview/kyty_gpu.dlss.dll",
-                        "sha256":  "e512ac0e1c3fe3be72e10434ca87add37744e0e28b5fae14b6552d24a9adca07"
+                        "sha256":  "ea2d963dc5afeab2ebef83d9b7d6bfe5ffff261625d0d485f917f0eeb42daa49"
                     },
                     {
                         "path":  "Build/RunHybrid/assets/cursors/drawing.png",
