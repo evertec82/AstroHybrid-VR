@@ -4,7 +4,7 @@ An experimental PC VR mod for **Astro Bot (PS5)** using [AstroHybrid](https://gi
 
 Both eyes render from the **same game frame**. Features include head tracking, headset-shaped eye targets, aligned loading screens and overlays, a saved-settings launcher, and optional NVIDIA optical-flow frame generation through [OFXR-Bridge](https://github.com/tig3rmast3r/OFXR-Bridge).
 
-**This standalone package bundles the AstroHybrid 1.2.1 runtime together with the VR mod. No game executable, game assets, keys, or saves are included.** On first launch, setup converts your own decrypted game dump locally on your PC and automatically applies the VR patches.
+**This standalone package bundles the AstroHybrid 1.2.41 runtime together with the VR mod and the native AstroHybridVRLauncher. No game executable, game assets, keys, or saves are included.** On first launch, setup converts your own decrypted game dump locally on your PC and automatically applies the VR patches.
 
 ## Requirements
 
@@ -16,13 +16,13 @@ Both eyes render from the **same game frame**. Features include head tracking, h
 
 ## Upgrading an existing installation
 
-Close the game, extract **AstroHybrid-VR-v0.1.18-Windows.zip** directly into your existing AstroHybrid / AstroHybrid VR folder (overwriting existing files), and open **Play AstroHybrid VR - Launcher.bat**. The launcher automatically updates the VR executables, renderer, HUD layout, and OFXR files while keeping your saved preferences.
+Close the game, extract **AstroHybrid-VR-v0.2.08-Windows.zip** directly into your existing AstroHybrid / AstroHybrid VR folder (overwriting existing files), and open **AstroHybridVRLauncher.exe** (or **Play AstroHybrid VR - Launcher.bat**). The launcher automatically updates the VR executables, renderer, HUD layout, and OFXR files while keeping your saved preferences.
 
 ## First-time installation
 
-1. Download **AstroHybrid-VR-v0.1.18-Windows.zip** from this repository's [releases](https://github.com/evertec82/AstroHybrid-VR/releases) and extract it to any folder (for example, `D:\Games\AstroHybrid-VR`).
+1. Download **AstroHybrid-VR-v0.2.08-Windows.zip** from this repository's [releases](https://github.com/evertec82/AstroHybrid-VR/releases) and extract it to any folder (for example, `D:\Games\AstroHybrid-VR`).
 2. Connect your headset through your usual PC VR software and make sure the intended OpenXR runtime is active.
-3. Open **Play AstroHybrid VR - Launcher.bat**.
+3. Open **AstroHybridVRLauncher.exe** (or **Play AstroHybrid VR - Launcher.bat**).
    - On a fresh folder, the launcher automatically opens the bundled **AstroHybrid.exe** so you can select your decrypted game dump folder (the folder containing `eboot.bin`, `sce_module`, and `sce_sys`). **Keep the game files in that dump folder; do not put a PKG or archive into the VR mod folder.**
    - Once AstroHybrid finishes setup, close it — the VR launcher automatically patches both VR executables, installs the VR HUD layout and OFXR layer, and opens your VR settings.
 4. Choose your settings and press **Start VR**.

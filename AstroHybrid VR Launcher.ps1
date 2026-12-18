@@ -1,4 +1,4 @@
-param([switch]$ValidateOnly, [switch]$ApplyOnly, [switch]$PreviewOnly, [string]$SettingsFile)
+param([switch]$ValidateOnly, [switch]$ApplyOnly, [switch]$PreviewOnly, [switch]$LaunchSilent, [string]$SettingsFile)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 if (!$SettingsFile) { $SettingsFile = Join-Path $root 'vr-launcher-settings.json' }
@@ -6,8 +6,12 @@ $widths = @(1600, 1792, 2048, 2560, 3200, 3520, 4512, 5184, 6000)
 $dlssModes = @('Performance','Balanced','Quality','DLAA')
 
 function Get-SelectedGpuInfo([string]$adapterName) {
+    $activeVcs = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -and ($_.ConfigManagerErrorCode -eq $null -or $_.ConfigManagerErrorCode -eq 0)
+    })
+    $activeNames = @($activeVcs | ForEach-Object { [string]$_.Name } | Where-Object { $_ } | Sort-Object -Unique)
     $candidates = @()
-    $regPath = 'HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+    $regPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
     if (Test-Path -LiteralPath $regPath) {
         foreach ($key in (Get-ChildItem -LiteralPath $regPath -ErrorAction SilentlyContinue)) {
             try {
@@ -23,13 +27,15 @@ function Get-SelectedGpuInfo([string]$adapterName) {
                     $bytes = [int64]$mem
                 }
                 if ($desc -and $bytes -gt 0) {
-                    $candidates += [pscustomobject]@{ Name = $desc; Bytes = $bytes }
+                    if ($activeNames.Count -eq 0 -or ($activeNames -contains $desc)) {
+                        $candidates += [pscustomobject]@{ Name = $desc; Bytes = $bytes }
+                    }
                 }
             } catch {}
         }
     }
     if ($candidates.Count -eq 0) {
-        foreach ($vc in (Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue)) {
+        foreach ($vc in $activeVcs) {
             if ($vc.Name -and $vc.AdapterRAM -is [ValueType] -and [int64]$vc.AdapterRAM -gt 0) {
                 $candidates += [pscustomobject]@{ Name = [string]$vc.Name; Bytes = [int64]$vc.AdapterRAM }
             }
@@ -49,6 +55,19 @@ function Get-SelectedGpuInfo([string]$adapterName) {
 }
 function Get-GpuAdapterVramBytes([string]$adapterName) {
     return [int64](Get-SelectedGpuInfo $adapterName).Bytes
+}
+function Get-LiveUsedVramMb {
+    try {
+        $samples = (Get-Counter '\GPU Adapter Memory(*)\Dedicated Usage' -ErrorAction Stop).CounterSamples
+        $maxBytes = 0L
+        foreach ($s in $samples) {
+            $val = [int64]$s.CookedValue
+            if ($val -gt $maxBytes) { $maxBytes = $val }
+        }
+        return [int][Math]::Floor($maxBytes / 1MB)
+    } catch {
+        return 0
+    }
 }
 function Read-Settings {
     $vramBytes = Get-GpuAdapterVramBytes 'Automatic'
@@ -294,14 +313,26 @@ function Start-Game($settings) {
         $environment['KYTY_SUBMIT_WAIT_BEFORE_SIGNAL'] = if ($gpuInfo.Name -match '\bAMD\b|Radeon') { '1' } else { '0' }
     }
     $constrainedVram = ($vramBytes -gt 0 -and $vramBytes -lt 21474836480)
-    $budgetCapMb = if ($constrainedVram) {
-        $vramMb = [Math]::Floor($vramBytes / 1MB)
+    $vramMb = if ($vramBytes -gt 0) { [int][Math]::Floor($vramBytes / 1MB) } else { 0 }
+    $staticBudgetMb = if ($constrainedVram) {
         $fgReserveMb = if ($settings.FrameGeneration) { 512 } else { 0 }
         $reserveMb = [Math]::Max(2560, [Math]::Floor($vramMb * 0.25)) + $fgReserveMb
-        [string][int][Math]::Max(6144, $vramMb - $reserveMb)
+        [int][Math]::Max(6144, $vramMb - $reserveMb)
     } else {
-        '23552'
+        23552
     }
+    $usedVramMb = Get-LiveUsedVramMb
+    $effectiveBudgetMb = $staticBudgetMb
+    if ($vramMb -gt 0 -and $usedVramMb -gt 0) {
+        $freeVramMb = [Math]::Max(0, $vramMb - $usedVramMb)
+        $liveHeadroomMb = if ($settings.FrameGeneration) { 2048 } else { 1536 }
+        $liveCapMb = [int][Math]::Max(4096, $freeVramMb - $liveHeadroomMb)
+        if ($liveCapMb -lt $effectiveBudgetMb) {
+            $effectiveBudgetMb = $liveCapMb
+        }
+    }
+    $tightLiveVram = ($effectiveBudgetMb -lt 10240)
+    $budgetCapMb = [string]$effectiveBudgetMb
     foreach ($entry in @{
         KYTY_VRAM_BUDGET_MB=$budgetCapMb; KYTY_VRAM_GC_BUDGET='1'
         KYTY_NATIVE_IMAGE_POOL_MB='64'; KYTY_TILER_SCRATCH_POOL_MB='128'; KYTY_BUFFER_LRU_SKIP='1'
@@ -339,10 +370,10 @@ function Start-Game($settings) {
             }
         }
     }
-    if ($constrainedVram) {
-        # 16 GB and smaller GPUs need host staging/stream rings, real compositor headroom, and steady
-        # level/pressure eviction without thrashing active scene textures on quick head turns.
-        $lowVram = ($vramBytes -gt 0 -and $vramBytes -lt 15032385536)
+    if ($constrainedVram -or $tightLiveVram) {
+        # 16 GB and smaller GPUs (or cards with heavy background VRAM usage) need host staging/stream
+        # rings, real compositor headroom, and steady eviction without thrashing active scene textures.
+        $lowVram = ($vramBytes -gt 0 -and $vramBytes -lt 15032385536) -or ($effectiveBudgetMb -lt 9216)
         $environment['KYTY_VRAM_GC_BUDGET']='1'
         $environment['KYTY_VRAM_IDLE_FRAMES']=if ($lowVram) { '60' } else { '120' }
         $environment['KYTY_VRAM_PRESSURE_FRAMES']=if ($lowVram) { '8' } else { '16' }
@@ -378,6 +409,7 @@ function Start-Game($settings) {
 $settings=Read-Settings
 if ($ValidateOnly) { Assert-Resolution $settings; $settings | ConvertTo-Json; exit 0 }
 if ($ApplyOnly) { Apply-Settings $settings; 'Settings applied; game was not launched.'; exit 0 }
+if ($LaunchSilent) { Start-Game $settings; 'VR launch started.'; exit 0 }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
